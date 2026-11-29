@@ -9,6 +9,14 @@
 
     let activeIncidentId = null;
 
+    if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js")
+            .catch(error => console.error("Service Worker registration failed", error));
+        navigator.serviceWorker.addEventListener("message", event => {
+            if (event.data?.type === "ALARM_PUSH") showAlarm(event.data.notification);
+        });
+    }
+
     function showSafeState(source = "") {
         screen.className = "safe";
         screen.setAttribute("aria-label", "Alt er sikkert");
@@ -63,6 +71,16 @@
     }
 
     acknowledgeButton.addEventListener("click", acknowledgeAlarm);
+
+    const pushedAlarm = new URLSearchParams(window.location.search).get("push");
+    if (pushedAlarm) {
+        try {
+            showAlarm(JSON.parse(pushedAlarm));
+        } catch (error) {
+            console.error("Could not read the push notification", error);
+        }
+        window.history.replaceState({}, document.title, window.location.pathname);
+    }
 
     if (!window.signalR) {
         setConnectionStatus("SignalR-biblioteket kunne ikke indlæses");

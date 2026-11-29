@@ -47,6 +47,14 @@ H3-project/
 
 ---
 
+## Web Push-konfiguration
+
+Opret lokale VAPID-nøgler med `pwsh -File backend/scripts/Generate-VapidKeys.ps1`. Nøglerne gemmes i .NET User Secrets og vises ikke i output; commit dem aldrig. Produktion skal bruge tilsvarende secret/environment configuration. PWA'en henter den offentlige nøgle fra `GET /api/push/public-key`. Push sendes til arbejdere med en gemt browser-subscription og en aktiv vagt; subscription opbevares i `Worker.PushSubscriptionJson`.
+
+Manifest og Service Worker hostes fra backendens `wwwroot` (`/manifest.json`, `/sw.js`). Web Push kræver HTTPS (localhost er tilladt i udvikling), brugerens tilladelse og en gyldig subscription. Verificering på en fysisk låst telefon kræver en tilgængelig Android/iOS-enhed.
+
+---
+
 ## Dokumentation
 
 * [AGENTS.md](./AGENTS.md) — Regler for AI-agenter og fælles API-kontrakt.

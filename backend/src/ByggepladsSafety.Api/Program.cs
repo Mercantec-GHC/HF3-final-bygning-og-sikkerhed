@@ -1,4 +1,6 @@
 using ByggepladsSafety.Api.Data;
+using ByggepladsSafety.Api.Services;
+using Lib.Net.Http.WebPush;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -7,6 +9,9 @@ var connectionString = builder.Configuration.GetConnectionString("SafetyDb")
 
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("SafetyDb")));
+builder.Services.Configure<WebPushOptions>(builder.Configuration.GetSection(WebPushOptions.SectionName));
+builder.Services.AddSingleton<PushServiceClient>();
+builder.Services.AddScoped<WebPushNotificationService>();
 
 builder.Services.AddControllers();
 builder.Services.AddSignalR();

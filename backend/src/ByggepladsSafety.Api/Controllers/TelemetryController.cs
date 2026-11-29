@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using ByggepladsSafety.Api.Data;
 using ByggepladsSafety.Api.Models;
 using ByggepladsSafety.Api.Hubs;
+using ByggepladsSafety.Api.Services;
 using Microsoft.AspNetCore.SignalR;
 
 namespace ByggepladsSafety.Api.Controllers
@@ -13,11 +14,16 @@ namespace ByggepladsSafety.Api.Controllers
     {
         private readonly IHubContext<SafetyHub> hubContext;
         private readonly AppDbContext db;
+        private readonly WebPushNotificationService webPushNotificationService;
 
-        public TelemetryController(IHubContext<SafetyHub> hubContext, AppDbContext db)
+        public TelemetryController(
+            IHubContext<SafetyHub> hubContext,
+            AppDbContext db,
+            WebPushNotificationService webPushNotificationService)
         {
             this.hubContext = hubContext;
             this.db = db;
+            this.webPushNotificationService = webPushNotificationService;
         }
 
         [HttpPost("event")]
@@ -115,6 +121,18 @@ namespace ByggepladsSafety.Api.Controllers
                         response.Temperature,
                         response.Humidity,
                         DateTimeOffset.UtcNow),
+                    cancellationToken);
+
+                await webPushNotificationService.SendAlarmAsync(
+                    new AlarmNotification(
+                        incident.Id,
+                        response.EventType,
+                        response.DeviceId,
+                        response.BleUuid,
+                        response.Rssi,
+                        response.Temperature,
+                        response.Humidity,
+                        incident.CreatedAt),
                     cancellationToken);
             }
 
