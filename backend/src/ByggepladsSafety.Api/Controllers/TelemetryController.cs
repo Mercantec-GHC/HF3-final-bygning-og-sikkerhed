@@ -21,13 +21,51 @@ namespace ByggepladsSafety.Api.Controllers
         }
 
         [HttpPost("event")]
-        public async Task<IActionResult> HandleEvent(ArduinoResponse response) 
+        public async Task<IActionResult> HandleEvent(
+            ArduinoResponse response,
+            [FromHeader(Name = "X-Device-Id")] string? headerDeviceId,
+            CancellationToken cancellationToken)
         {
+            response.DeviceId = string.IsNullOrWhiteSpace(headerDeviceId)
+                ? response.DeviceId.Trim()
+                : headerDeviceId.Trim();
+            if (string.IsNullOrWhiteSpace(response.DeviceId))
+            {
+                return BadRequest(new { message = "X-Device-Id header is required." });
+            }
+
             if (string.Equals(response.EventType, "LOCAL_ACK", StringComparison.OrdinalIgnoreCase))
             {
+                var now = DateTimeOffset.UtcNow;
+                var incident = await db.Incidents
+                    .Where(item => item.DeviceId == response.DeviceId && item.Status != "ACKNOWLEDGED")
+                    .OrderByDescending(item => item.CreatedAt)
+                    .FirstOrDefaultAsync(cancellationToken);
+
+                if (incident is not null)
+                {
+                    incident.Status = "ACKNOWLEDGED";
+                    incident.AcknowledgedAt = now;
+                    incident.ReactionTimeSeconds = Math.Max(0, (int)(now - incident.CreatedAt).TotalSeconds);
+                    incident.AckSource = "LOCAL_ACK";
+                }
+
+                var deviceState = await db.DeviceStates.SingleOrDefaultAsync(
+                    state => state.DeviceId == response.DeviceId,
+                    cancellationToken);
+                if (deviceState is not null)
+                {
+                    deviceState.AlarmActive = false;
+                    deviceState.PendingCommand = "CLEAR_ALARM";
+                    deviceState.LastSeenAt = now;
+                    deviceState.IsOnline = true;
+                }
+
+                await db.SaveChangesAsync(cancellationToken);
                 await hubContext.Clients.Group(SafetyHub.SafetyGroup).SendAsync(
                     "ClearAlarm",
-                    new AlarmClearedNotification(null, "ARDUINO", DateTimeOffset.UtcNow));
+                    new AlarmClearedNotification(incident?.Id, "LOCAL_ACK", now),
+                    cancellationToken);
             }
             else if (IsAlarmEvent(response.EventType))
             {
@@ -47,7 +85,8 @@ namespace ByggepladsSafety.Api.Controllers
 
                 db.Incidents.Add(incident);
                 var deviceState = await db.DeviceStates.SingleOrDefaultAsync(
-                    state => state.DeviceId == response.DeviceId);
+                    state => state.DeviceId == response.DeviceId,
+                    cancellationToken);
                 if (deviceState is null)
                 {
                     deviceState = new DeviceState { DeviceId = response.DeviceId };
@@ -63,7 +102,7 @@ namespace ByggepladsSafety.Api.Controllers
                 deviceState.LastHumidity = response.Humidity;
                 deviceState.LastSeenAt = now;
                 deviceState.IsOnline = true;
-                await db.SaveChangesAsync();
+                await db.SaveChangesAsync(cancellationToken);
 
                 await hubContext.Clients.Group(SafetyHub.SafetyGroup).SendAsync(
                     "TriggerAlarm",
@@ -75,7 +114,8 @@ namespace ByggepladsSafety.Api.Controllers
                         response.Rssi,
                         response.Temperature,
                         response.Humidity,
-                        DateTimeOffset.UtcNow));
+                        DateTimeOffset.UtcNow),
+                    cancellationToken);
             }
 
             return Ok(response.EventType);
