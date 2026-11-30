@@ -5,6 +5,7 @@
 #include <ArduinoJson.h>
 #include <Adafruit_SleepyDog.h>
 #include <safety_protocol.h>
+#include <safety_crypto.h>
 #include <arduino_secrets.h>
 
 MKRIoTCarrier carrier;
@@ -108,6 +109,10 @@ bool sendTelemetryEvent(const char* eventType, const char* bleUuid, int rssi) {
   char jsonBody[256];
   size_t bodyLen = serializeJson(doc, jsonBody, sizeof(jsonBody));
 
+  unsigned long timestamp = WiFi.getTime();
+  char signatureHex[65];
+  SafetyCrypto::signTelemetryRequest(SHARED_SECRET_KEY, DEVICE_ID_RADAR, timestamp, jsonBody, signatureHex);
+
   Watchdog.reset();
   wifiClient.stop();
   if (!wifiClient.connect(SERVER_HOST, SERVER_PORT)) {
@@ -118,8 +123,10 @@ bool sendTelemetryEvent(const char* eventType, const char* bleUuid, int rssi) {
   Watchdog.reset();
 
   char hostHeader[96];
+  char timestampHeader[40];
   char contentLengthHeader[48];
   snprintf(hostHeader, sizeof(hostHeader), "Host: %s:%d", SERVER_HOST, SERVER_PORT);
+  snprintf(timestampHeader, sizeof(timestampHeader), "X-Timestamp: %lu", timestamp);
   snprintf(contentLengthHeader, sizeof(contentLengthHeader), "Content-Length: %u", (unsigned int)bodyLen);
 
   wifiClient.print("POST ");
@@ -128,6 +135,9 @@ bool sendTelemetryEvent(const char* eventType, const char* bleUuid, int rssi) {
   wifiClient.println(hostHeader);
   wifiClient.print("X-Device-Id: ");
   wifiClient.println(DEVICE_ID_RADAR);
+  wifiClient.println(timestampHeader);
+  wifiClient.print("X-Signature: ");
+  wifiClient.println(signatureHex);
   wifiClient.println("Content-Type: application/json");
   wifiClient.println(contentLengthHeader);
   wifiClient.println("Connection: close");
@@ -168,7 +178,13 @@ bool checkRemoteAlarmClear() {
   Watchdog.reset();
 
   char hostHeader[96];
+  char timestampHeader[40];
+  unsigned long timestamp = WiFi.getTime();
+  char signatureHex[65];
+  SafetyCrypto::signTelemetryRequest(SHARED_SECRET_KEY, DEVICE_ID_RADAR, timestamp, "", signatureHex);
+
   snprintf(hostHeader, sizeof(hostHeader), "Host: %s:%d", SERVER_HOST, SERVER_PORT);
+  snprintf(timestampHeader, sizeof(timestampHeader), "X-Timestamp: %lu", timestamp);
 
   wifiClient.print("GET ");
   wifiClient.print(API_PATH_RADAR_STATE);
@@ -176,6 +192,9 @@ bool checkRemoteAlarmClear() {
   wifiClient.println(hostHeader);
   wifiClient.print("X-Device-Id: ");
   wifiClient.println(DEVICE_ID_RADAR);
+  wifiClient.println(timestampHeader);
+  wifiClient.print("X-Signature: ");
+  wifiClient.println(signatureHex);
   wifiClient.println("Connection: close");
   wifiClient.println();
 
