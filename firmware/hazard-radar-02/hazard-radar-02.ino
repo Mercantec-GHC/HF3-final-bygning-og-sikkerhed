@@ -1,4 +1,5 @@
 #include <SPI.h>
+#include <math.h>
 #include <WiFiNINA.h>
 #include <ArduinoBLE.h>
 #include <Arduino_MKRIoTCarrier.h>
@@ -26,6 +27,7 @@ unsigned long lastStatePollTime = 0;
 unsigned long lastBlinkTime = 0;
 unsigned long lastWifiAttemptTime = 0;
 unsigned long ackCooldownUntil = 0;
+unsigned long lastTamperSentTime = 0;
 bool alarmBlinkOn = false;
 bool wdtEnabled = false;
 
@@ -240,6 +242,31 @@ void sendHeartbeatIfDue(unsigned long now) {
   }
 }
 
+// Tjekker indbygget accelerometer (LSM6DS3) for fysisk stod eller flytning (SECURITY_TAMPER)
+void checkTamperIfDue(unsigned long now) {
+  if (now - lastTamperSentTime < TAMPER_COOLDOWN_MS) {
+    return;
+  }
+
+  if (!carrier.IMUmodule.accelerationAvailable()) {
+    return;
+  }
+
+  float x = 0.0f;
+  float y = 0.0f;
+  float z = 0.0f;
+  carrier.IMUmodule.readAcceleration(x, y, z);
+
+  float totalG = sqrtf((x * x) + (y * y) + (z * z));
+  if (fabsf(totalG - 1.0f) > TAMPER_DELTA_G_THRESHOLD) {
+    lastTamperSentTime = now;
+    Serial.print("SECURITY_TAMPER! Fysisk bevaegelse maalt (g = ");
+    Serial.print(totalG, 2);
+    Serial.println(")");
+    sendTelemetryEvent(EVENT_SECURITY_TAMPER, nullptr, 0);
+  }
+}
+
 // Forbinder til Wi-Fi uden at fryse systemet permanent, hvis routeren er nede
 void connectWiFiOnce() {
   if (WiFi.status() == WL_NO_MODULE) {
@@ -313,8 +340,9 @@ void loop() {
     resetRssiFilter();
   }
 
-  // 2. Heartbeat-timer (hvert 5. sekund)
+  // 2. Heartbeat-timer (hvert 5. sekund) og sabotage-tjek (LSM6DS3)
   sendHeartbeatIfDue(now);
+  checkTamperIfDue(now);
 
   // 3. Forsoeg kun at genoprette Wi-Fi i IDLE, saa det ikke forsinker BLE-detektion eller alarm
   if (currentState == IDLE && WiFi.status() != WL_CONNECTED && (now - lastWifiAttemptTime >= WIFI_RETRY_INTERVAL_MS)) {
