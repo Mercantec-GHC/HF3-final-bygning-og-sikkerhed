@@ -1,36 +1,36 @@
 #pragma once
 
-// Identifikatorer for vores to Arduino-enheder
+// Device IDs sent in the X-Device-Id HTTP header so the backend knows which board is talking
 const char* DEVICE_ID_GATE = "ARDUINO-GATE-01";
 const char* DEVICE_ID_RADAR = "ARDUINO-HAZARD-02";
 
-// API-endepunkter paa C# backend
+// C# backend API endpoints
 const char* API_PATH_TELEMETRY = "/api/telemetry/event";
 const char* API_PATH_RADAR_STATE = "/api/devices/ARDUINO-HAZARD-02/state";
 
-// Event-typer (skal matche AGENTS.md)
+// Event names (must match the C# TelemetryController strings)
 const char* EVENT_CRANE_RADAR = "CRANE_RADAR";
 const char* EVENT_LOCAL_ACK = "LOCAL_ACK";
 const char* EVENT_CLIMATE_DATA = "CLIMATE_DATA";
 const char* EVENT_HEARTBEAT = "HEARTBEAT";
 const char* EVENT_SECURITY_TAMPER = "SECURITY_TAMPER";
 
-// Zonestatus
+// Zone status strings
 const char* ZONE_ACTIVE = "ACTIVE";
 const char* ZONE_PAUSED = "PAUSED";
 
-// Timere i millisekunder (1000 ms = 1 sekund)
-const unsigned long HEARTBEAT_INTERVAL_MS = 5000;
-const unsigned long CLIMATE_INTERVAL_MS = 30000;
-const unsigned long STATE_POLL_INTERVAL_MS = 1500;
-const unsigned long RSSI_DEBOUNCE_MS = 1500;
-const unsigned long ALARM_BLINK_INTERVAL_MS = 250;
-const unsigned long ACK_COOLDOWN_MS = 5000;
-const unsigned long TAMPER_COOLDOWN_MS = 5000;
-const unsigned long WIFI_RETRY_INTERVAL_MS = 10000;
-const int WATCHDOG_TIMEOUT_MS = 2000;
+// Timers in milliseconds (1000 ms = 1 second) - used with millis() instead of delay()
+const unsigned long HEARTBEAT_INTERVAL_MS = 5000;   // Tell backend we are alive every 5s
+const unsigned long CLIMATE_INTERVAL_MS = 30000;    // Send temp & humidity every 30s
+const unsigned long STATE_POLL_INTERVAL_MS = 1500;  // Check if worker ACKed on phone every 1.5s
+const unsigned long RSSI_DEBOUNCE_MS = 1500;        // Worker must stay close for 1.5s before alarm
+const unsigned long ALARM_BLINK_INTERVAL_MS = 250;  // Fast red blink + beep speed during alarm
+const unsigned long ACK_COOLDOWN_MS = 5000;         // 5s grace period after ACK so worker can walk away
+const unsigned long TAMPER_COOLDOWN_MS = 5000;      // Avoid spamming tamper events on one bump
+const unsigned long WIFI_RETRY_INTERVAL_MS = 10000; // Retry Wi-Fi every 10s when offline
+const int WATCHDOG_TIMEOUT_MS = 2000;               // Auto-reboot board if loop freezes > 2s
 
-// BLE RSSI-filter (v0.2-core: laast til ~2 m afstand og 1.5 s debounce)
-const int RSSI_WINDOW_SIZE = 5;
-const int RSSI_ALARM_THRESHOLD = -65; // ~2 meter afstand (justeres kun efter fysisk maaling)
-const float TAMPER_DELTA_G_THRESHOLD = 0.6f; // Pludseligt stod/flytning over 0.6g
+// BLE RSSI filter & physical sensor thresholds
+const int RSSI_WINDOW_SIZE = 5;              // Average the last 5 BLE readings to smooth out noise
+const int RSSI_ALARM_THRESHOLD = -65;        // ~2m distance (-55 is closer/stronger than -65)
+const float TAMPER_DELTA_G_THRESHOLD = 0.6f; // Resting gravity is 1.0g; >0.6g jump = board hit/moved

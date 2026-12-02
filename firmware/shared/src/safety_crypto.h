@@ -5,8 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 
-// Minimal, selvstaendig SHA-256 og HMAC-SHA256 til SAMD21 (bruges til 60s TOTP
-// PIN og Sprint 3 HMAC)
+// Lightweight SHA-256 and HMAC-SHA256 for SAMD21 (32 KB RAM, no dynamic String allocation).
+// Used on Gate Node #1 for the 60s TOTP PIN, and on both boards to sign HTTP requests.
 namespace SafetyCrypto {
 
 static const uint32_t K[64] = {
@@ -33,6 +33,7 @@ struct Sha256Ctx {
   size_t bufferLen;
 };
 
+// Standard SHA-256 block compression (64 rounds)
 inline void sha256Transform(Sha256Ctx &ctx, const uint8_t block[64]) {
   uint32_t w[64];
   for (int i = 0; i < 16; i++) {
@@ -126,6 +127,7 @@ inline void sha256Final(Sha256Ctx &ctx, uint8_t outHash[32]) {
   }
 }
 
+// Compute 32-byte HMAC-SHA256 digest from secret key and message bytes
 inline void hmacSha256(const uint8_t *key, size_t keyLen, const uint8_t *msg,
                        size_t msgLen, uint8_t outMac[32]) {
   uint8_t kPad[64];
@@ -160,8 +162,8 @@ inline void hmacSha256(const uint8_t *key, size_t keyLen, const uint8_t *msg,
   sha256Final(outer, outMac);
 }
 
-// Beregner 4-cifret 60s dynamisk PIN (1000-9999) ud fra delt hemmelighed og NTP
-// Unix-tid
+// Compute 4-digit 60s dynamic PIN (1000-9999) from shared secret and NTP Unix time.
+// Folds all 32 bytes as an unsigned big-endian integer mod 9000 so it matches C# BigInteger 1-to-1.
 inline int computeTotpPin(const char *secret, unsigned long unixEpochSeconds) {
   unsigned long timeWindow = unixEpochSeconds / 60UL;
   char windowText[24];
@@ -171,13 +173,15 @@ inline int computeTotpPin(const char *secret, unsigned long unixEpochSeconds) {
   hmacSha256((const uint8_t *)secret, strlen(secret),
              (const uint8_t *)windowText, strlen(windowText), mac);
 
-  uint32_t value = ((uint32_t)mac[0] << 24) | ((uint32_t)mac[1] << 16) |
-                   ((uint32_t)mac[2] << 8) | ((uint32_t)mac[3]);
+  uint32_t remainder = 0;
+  for (int i = 0; i < 32; i++) {
+    remainder = ((remainder * 256UL) + mac[i]) % 9000UL;
+  }
 
-  return (int)((value % 9000UL) + 1000UL);
+  return (int)(remainder + 1000UL);
 }
 
-// Konverterer en besked til en 64-tegns hex-underskrift med HMAC-SHA256
+// Convert raw 32-byte HMAC output into a 64-character lowercase hex string (+ '\0' = 65 bytes)
 inline void hmacSha256Hex(const char* secret, const char* msg, char outHex[65]) {
   uint8_t mac[32];
   hmacSha256(
@@ -192,7 +196,7 @@ inline void hmacSha256Hex(const char* secret, const char* msg, char outHex[65]) 
   outHex[64] = '\0';
 }
 
-// Bygger kanonisk streng "DeviceId:Timestamp:RawJsonBody" og beregner HMAC-SHA256 hex-signatur
+// Build canonical string "DeviceId:Timestamp:RawJsonBody" and produce its 64-char hex HMAC signature
 inline void signTelemetryRequest(
   const char* secret,
   const char* deviceId,
@@ -200,7 +204,7 @@ inline void signTelemetryRequest(
   const char* rawBody,
   char outHex[65]
 ) {
-  char canonical[360];
+  char canonical[384];
   snprintf(canonical, sizeof(canonical), "%s:%lu:%s", deviceId, timestamp, rawBody);
   hmacSha256Hex(secret, canonical, outHex);
 }
