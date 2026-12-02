@@ -68,6 +68,47 @@ const char* currentZoneName() {
   return zonePaused ? ZONE_PAUSED : ZONE_ACTIVE;
 }
 
+// Show diagnostic boot screen (Device ID, Wi-Fi IP, NTP status) for 2.5s at startup
+void showBootSplash() {
+  carrier.display.fillScreen(ST77XX_BLACK);
+  carrier.display.setTextColor(ST77XX_CYAN);
+  carrier.display.setTextSize(2);
+  carrier.display.setCursor(42, 45);
+  carrier.display.print("BOOT CHECK");
+
+  carrier.display.setTextColor(ST77XX_WHITE);
+  carrier.display.setTextSize(1);
+  carrier.display.setCursor(36, 90);
+  carrier.display.print("ID: ");
+  carrier.display.print(DEVICE_ID_RADAR);
+
+  carrier.display.setCursor(36, 115);
+  carrier.display.print("IP: ");
+  if (WiFi.status() == WL_CONNECTED) {
+    carrier.display.setTextColor(ST77XX_GREEN);
+    carrier.display.print(WiFi.localIP());
+  } else {
+    carrier.display.setTextColor(ST77XX_YELLOW);
+    carrier.display.print("OFFLINE (FAIL-SAFE)");
+  }
+
+  carrier.display.setTextColor(ST77XX_WHITE);
+  carrier.display.setCursor(36, 140);
+  carrier.display.print("NTP: ");
+  if (WiFi.status() == WL_CONNECTED && WiFi.getTime() > 0) {
+    carrier.display.setTextColor(ST77XX_GREEN);
+    carrier.display.print("SYNCED");
+  } else {
+    carrier.display.setTextColor(ST77XX_YELLOW);
+    carrier.display.print("WAITING...");
+  }
+
+  unsigned long startWait = millis();
+  while (millis() - startWait < BOOT_SPLASH_DURATION_MS) {
+    // Non-blocking wait before Watchdog is enabled
+  }
+}
+
 // Show current radar status (ACTIVE / PAUSED / ALARM!) and touch button hints on the screen
 void drawRadarStatusScreen() {
   carrier.display.fillScreen(ST77XX_BLACK);
@@ -355,7 +396,6 @@ void setup() {
   CARRIER_CASE = false;
   carrier.begin();
   setAlarmHardware(false);
-  drawRadarStatusScreen();
 
   Serial.print("Starting device: ");
   Serial.println(DEVICE_ID_RADAR);
@@ -372,6 +412,8 @@ void setup() {
   // 2. Connect to Wi-Fi afterwards (if Wi-Fi fails, BLE Fail-Safe still works)
   connectWiFiOnce();
   lastWifiAttemptTime = millis();
+  showBootSplash();
+  drawRadarStatusScreen();
 
   // 3. Enable 2s hardware Watchdog Timer (auto-reboot if code ever freezes)
   int actualWdtMs = Watchdog.enable(WATCHDOG_TIMEOUT_MS);
