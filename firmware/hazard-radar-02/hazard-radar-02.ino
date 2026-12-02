@@ -31,6 +31,7 @@ unsigned long lastTamperSentTime = 0;
 bool alarmBlinkOn = false;
 bool wdtEnabled = false;
 bool zonePaused = false;
+bool isManualTestAlarm = false;
 
 // Ringbuffer til de sidste 5 RSSI-maalinger (RSSI_WINDOW_SIZE = 5)
 int rssiSamples[RSSI_WINDOW_SIZE];
@@ -370,6 +371,7 @@ void loop() {
   carrier.Buttons.update();
   if (currentState == ALARM_ACTIVE && carrier.Buttons.onTouchDown(TOUCH0)) {
     currentState = IDLE;
+    isManualTestAlarm = false;
     setAlarmHardware(false);
     drawRadarStatusScreen();
     ackCooldownUntil = now + ACK_COOLDOWN_MS;
@@ -387,6 +389,7 @@ void loop() {
     sendTelemetryEvent(EVENT_HEARTBEAT, nullptr, 0);
   } else if (currentState != ALARM_ACTIVE && !zonePaused && carrier.Buttons.onTouchDown(TOUCH2)) {
     currentState = ALARM_ACTIVE;
+    isManualTestAlarm = true;
     alarmBlinkOn = true;
     lastBlinkTime = now;
     lastStatePollTime = now;
@@ -409,7 +412,7 @@ void loop() {
   if (currentState == ALARM_ACTIVE) {
     updateAlarmBlink(now);
 
-    if (now - lastStatePollTime >= STATE_POLL_INTERVAL_MS) {
+    if (!isManualTestAlarm && (now - lastStatePollTime >= STATE_POLL_INTERVAL_MS)) {
       lastStatePollTime = now;
       if (checkRemoteAlarmClear()) {
         currentState = IDLE;
