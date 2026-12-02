@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#167c45">
     <meta name="description" content="Byggeplads Safety alarmstatus">
+    <link rel="manifest" href="/manifest.json">
     <title>Byggeplads Safety</title>
     <style>
         :root { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #fff; background: #167c45; }
@@ -19,6 +20,12 @@
         button { border: 0; border-radius: .75rem; background: #fff; color: #9c1c26; cursor: pointer; font: inherit; font-size: 1.2rem; font-weight: 700; margin-top: 1.5rem; min-height: 3.5rem; padding: .75rem 2rem; width: 100%; }
         button:focus-visible { outline: 4px solid #ffd166; outline-offset: 3px; }
         button[hidden] { display: none; }
+        form { display: grid; gap: .75rem; margin: 1.5rem 0; text-align: left; }
+        label { display: grid; gap: .35rem; font-size: .95rem; font-weight: 650; }
+        input { border: 2px solid #fff; border-radius: .5rem; font: inherit; min-height: 3rem; padding: .6rem .75rem; width: 100%; }
+        .checkbox { align-items: center; display: flex; font-weight: 400; gap: .6rem; }
+        .checkbox input { min-height: auto; width: auto; }
+        .form-status { font-size: .9rem; min-height: 1.5rem; }
         .connection { font-size: .85rem; margin-top: 1.5rem; opacity: .8; }
         .safe { background: #167c45; }
         .alarm { background: #b51f2a; }
@@ -27,6 +34,27 @@
 <body>
     <main id="status-screen" class="safe" aria-live="assertive">
         <section class="card" aria-labelledby="status-title">
+            <section id="check-in-panel" aria-labelledby="check-in-title">
+                <h1 id="check-in-title">Check ind</h1>
+                <form id="check-in-form">
+                    <label for="worker-name">Navn
+                        <input id="worker-name" name="fullName" autocomplete="name" maxlength="200" required>
+                    </label>
+                    <label for="gate-pin">4-cifret PIN fra porten
+                        <input id="gate-pin" name="pin" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{4}" maxlength="4" required>
+                    </label>
+                    <label for="beacon-uuid">BLE-tag UUID
+                        <input id="beacon-uuid" name="bleBeaconUuid" list="available-beacons" placeholder="Vælg eller indtast tag-UUID" required>
+                        <datalist id="available-beacons"></datalist>
+                    </label>
+                    <label class="checkbox">
+                        <input id="enable-push" type="checkbox" checked>
+                        Aktivér pushalarmer på denne enhed
+                    </label>
+                    <button id="check-in-button" type="submit">Check ind</button>
+                    <p id="check-in-status" class="form-status" role="status" aria-live="polite"></p>
+                </form>
+            </section>
             <div id="status-icon" class="status-icon" aria-hidden="true">✓</div>
             <h1 id="status-title">Alt er sikkert</h1>
             <p id="status-message">Ingen aktive alarmer</p>
