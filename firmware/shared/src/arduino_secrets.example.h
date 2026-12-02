@@ -1,19 +1,23 @@
 #pragma once
 
-// Kopier denne fil til "arduino_secrets.h" i samme mappe og udfyld dine egne vaerdier.
-// "arduino_secrets.h" er i .gitignore og bliver ikke gemt i Git.
+// Copy this file to "arduino_secrets.h" in the same folder and fill in real values.
+// "arduino_secrets.h" is in .gitignore so real Wi-Fi passwords and keys never go to GitHub.
 
-const char* WIFI_SSID = "DIT_WIFI_NAVN";
-const char* WIFI_PASS = "DIT_WIFI_KODEORD";
+const char* WIFI_SSID = "YOUR_WIFI_NAME";
+const char* WIFI_PASS = "YOUR_WIFI_PASSWORD";
 
+// Local LAN IP and HTTP port of Person B's laptop running the C# backend
+// (Note to self: double-check http port in backend launchSettings.json before demo)
 const char* SERVER_HOST = "192.168.1.100";
 const int SERVER_PORT = 5000;
 
-// BLE UUID paa arbejderens hjelm-tag
+// BLE UUID of the beacon on the worker's helmet
 const char* WORKER_BEACON_UUID = "f7826da6-4fa2-4e98-8024-bc5b71e0893e";
 
-// URL til arbejderens check-in PWA (vises som QR-kode paa Arduino #1)
-const char* CHECKIN_URL = "https://safety.byggeplads.dk/pwa";
+// Public HTTPS URL (Cloudflare Tunnel) shown as QR code on Gate Node #1
+// Points to "/" because the worker PWA (index.html) is served from wwwroot root
+const char* CHECKIN_URL = "https://safety.byggeplads.dk/";
 
-// Delt hemmelighed til 60s TOTP PIN og HMAC-SHA256 (skal matche C# backend)
+// Shared secret for both 60s TOTP PIN and HMAC-SHA256 signing
+// Must match Security:TotpSeed and Security:HmacSharedSecret on the C# backend
 const char* SHARED_SECRET_KEY = "byggeplads-hmac-secret-key-2026-h3";

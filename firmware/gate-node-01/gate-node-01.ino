@@ -11,6 +11,7 @@
 MKRIoTCarrier carrier;
 WiFiClient wifiClient;
 
+// Timers for millis() so we never freeze the board with delay()
 unsigned long lastWifiAttemptTime = 0;
 unsigned long lastPinCheckTime = 0;
 unsigned long lastHeartbeatTime = 0;
@@ -19,7 +20,7 @@ unsigned long lastPinWindow = 0;
 int currentPin = -1;
 bool wdtEnabled = false;
 
-// Tegner kun PIN-feltet under QR-koden, saa selve QR-koden aldrig blinker
+// Redraw only the bottom PIN box so the QR code above doesn't flicker every minute
 void drawPinText(int pin) {
   carrier.display.fillRect(20, 164, 200, 36, ST77XX_BLACK);
   carrier.display.setTextColor(ST77XX_GREEN);
@@ -35,16 +36,16 @@ void drawPinText(int pin) {
   }
 }
 
-// Tegner en hoej-kontrast QR-kode (sort paa hvid baggrund) midt paa 240x240 skaermen
+// Draw a high-contrast QR code (black on white) in the center of the 240x240 screen
 void drawCheckInQr(const char* url) {
-  const uint8_t qrVersion = 4; // 33x33 felter (plads til op til 78 tegn)
+  const uint8_t qrVersion = 4; // 33x33 modules (fits URLs up to 78 chars)
   QRCode qrcode;
   uint8_t qrcodeData[qrcode_getBufferSize(qrVersion)];
   qrcode_initText(&qrcode, qrcodeData, qrVersion, ECC_LOW, url);
 
-  const int scale = 3; // Hvert QR-felt bliver 3x3 pixels -> 99x99 px
+  const int scale = 3; // Each QR dot is 3x3 pixels -> 99x99 px total
   const int qrPixelSize = qrcode.size * scale;
-  const int quietZone = 8; // Hvid ramme rundt om QR-koden (kraevet af mobilkameraer)
+  const int quietZone = 8; // White border around QR code so phone cameras can read it
   const int boxSize = qrPixelSize + (quietZone * 2);
 
   const int boxX = (240 - boxSize) / 2;
@@ -54,16 +55,16 @@ void drawCheckInQr(const char* url) {
 
   carrier.display.fillScreen(ST77XX_BLACK);
 
-  // Overskrift oeverst
+  // Top title
   carrier.display.setTextColor(ST77XX_WHITE);
   carrier.display.setTextSize(2);
   carrier.display.setCursor(72, 14);
   carrier.display.print("CHECK-IN");
 
-  // Hvid baggrund til QR-koden
+  // White square behind QR code
   carrier.display.fillRect(boxX, boxY, boxSize, boxSize, ST77XX_WHITE);
 
-  // Tegn de sorte firkanter i QR-koden
+  // Loop through every module and draw the black squares
   for (uint8_t y = 0; y < qrcode.size; y++) {
     for (uint8_t x = 0; x < qrcode.size; x++) {
       if (qrcode_getModule(&qrcode, x, y)) {
@@ -81,7 +82,7 @@ void drawCheckInQr(const char* url) {
   drawPinText(currentPin);
 }
 
-// Sender JSON-event fra Gate Node til C# backend (POST /api/telemetry/event)
+// Send signed JSON event (HEARTBEAT or CLIMATE_DATA) to C# backend
 bool sendGateEvent(const char* eventType, bool includeClimate, float tempC, float humPct) {
   if (WiFi.status() != WL_CONNECTED) {
     return false;
@@ -98,15 +99,20 @@ bool sendGateEvent(const char* eventType, bool includeClimate, float tempC, floa
   char jsonBody[256];
   size_t bodyLen = serializeJson(doc, jsonBody, sizeof(jsonBody));
 
+  // Sign "DeviceId:Timestamp:RawJsonBody" with HMAC-SHA256 so backend knows it's authentic
   unsigned long timestamp = WiFi.getTime();
+  if (timestamp == 0) {
+    Serial.println("Note: NTP clock not synced yet (timestamp = 0).");
+  }
   char signatureHex[65];
   SafetyCrypto::signTelemetryRequest(SHARED_SECRET_KEY, DEVICE_ID_GATE, timestamp, jsonBody, signatureHex);
 
+  // Pet Watchdog around network connect so slow Wi-Fi doesn't trigger a reset
   Watchdog.reset();
   wifiClient.stop();
   if (!wifiClient.connect(SERVER_HOST, SERVER_PORT)) {
     Watchdog.reset();
-    Serial.println("FEJL: Gate Node kunne ikke forbinde til C# backend!");
+    Serial.println("ERROR: Gate Node could not connect to C# backend!");
     return false;
   }
   Watchdog.reset();
@@ -131,8 +137,9 @@ bool sendGateEvent(const char* eventType, bool includeClimate, float tempC, floa
   wifiClient.println(contentLengthHeader);
   wifiClient.println("Connection: close");
   wifiClient.println();
-  wifiClient.print(jsonBody);
+  wifiClient.print(jsonBody); // Use print (not println) so byte count matches Content-Length
 
+  // Wait up to 1.5s for HTTP status line without blocking forever
   unsigned long waitStart = millis();
   while (wifiClient.connected() && !wifiClient.available() && (millis() - waitStart < 1500)) {
     Watchdog.reset();
@@ -142,7 +149,7 @@ bool sendGateEvent(const char* eventType, bool includeClimate, float tempC, floa
     char statusLine[64];
     size_t len = wifiClient.readBytesUntil('\n', statusLine, sizeof(statusLine) - 1);
     statusLine[len] = '\0';
-    Serial.print("HTTP svar: ");
+    Serial.print("HTTP response: ");
     Serial.println(statusLine);
   }
 
@@ -151,13 +158,14 @@ bool sendGateEvent(const char* eventType, bool includeClimate, float tempC, floa
   return true;
 }
 
+// Try connecting to Wi-Fi once; pause Watchdog during WiFi.begin() because it blocks for a few seconds
 void connectWiFiOnce() {
   if (WiFi.status() == WL_NO_MODULE) {
-    Serial.println("ADVARSEL: Wi-Fi modul ikke fundet!");
+    Serial.println("WARNING: Wi-Fi module not found!");
     return;
   }
 
-  Serial.print("Forbinder til Wi-Fi: ");
+  Serial.print("Connecting to Wi-Fi: ");
   Serial.println(WIFI_SSID);
 
   if (wdtEnabled) {
@@ -169,14 +177,14 @@ void connectWiFiOnce() {
   }
 
   if (status == WL_CONNECTED) {
-    Serial.print("Wi-Fi forbundet! IP: ");
+    Serial.print("Wi-Fi connected! IP: ");
     Serial.println(WiFi.localIP());
   } else {
-    Serial.println("Wi-Fi ikke klar endnu.");
+    Serial.println("Wi-Fi not ready yet, will retry later.");
   }
 }
 
-// Henter NTP-tid fra WiFi-modulet og opdaterer 60s TOTP PIN, naar et nyt minut starter
+// Check NTP time once per second and update the 4-digit PIN whenever a new 60s minute starts
 void updateTotpPinIfDue(unsigned long now) {
   if (now - lastPinCheckTime < 1000) {
     return;
@@ -189,7 +197,7 @@ void updateTotpPinIfDue(unsigned long now) {
 
   unsigned long unixEpoch = WiFi.getTime();
   if (unixEpoch == 0) {
-    return; // NTP-tid er ikke synkroniseret endnu
+    return; // Wait until Wi-Fi module finishes syncing NTP time
   }
 
   unsigned long window = unixEpoch / 60UL;
@@ -198,12 +206,12 @@ void updateTotpPinIfDue(unsigned long now) {
     currentPin = SafetyCrypto::computeTotpPin(SHARED_SECRET_KEY, unixEpoch);
     drawPinText(currentPin);
 
-    Serial.print("Ny 60s TOTP PIN: ");
+    Serial.print("New 60s TOTP PIN: ");
     Serial.println(currentPin);
   }
 }
 
-// Maaler temperatur og fugtighed (HTS221) hvert 30. sekund og sender CLIMATE_DATA
+// Read temperature and humidity from HTS221 every 30s and send to backend
 void sendClimateIfDue(unsigned long now) {
   if (now - lastClimateTime < CLIMATE_INTERVAL_MS) {
     return;
@@ -213,23 +221,23 @@ void sendClimateIfDue(unsigned long now) {
   float temperature = carrier.Env.readTemperature();
   float humidity = carrier.Env.readHumidity();
 
-  Serial.print("Klima -> Temp: ");
+  Serial.print("Climate -> Temp: ");
   Serial.print(temperature, 1);
-  Serial.print(" C | Fugt: ");
+  Serial.print(" C | Humidity: ");
   Serial.print(humidity, 1);
   Serial.println(" %");
 
   sendGateEvent(EVENT_CLIMATE_DATA, true, temperature, humidity);
 }
 
-// Sender HEARTBEAT hvert 5. sekund, saa dashboardet ved at Gate Node er online
+// Send HEARTBEAT every 5s so the foreman dashboard shows Gate Node as ONLINE
 void sendHeartbeatIfDue(unsigned long now) {
   if (now - lastHeartbeatTime < HEARTBEAT_INTERVAL_MS) {
     return;
   }
   lastHeartbeatTime = now;
 
-  Serial.println("Gate Node sender HEARTBEAT...");
+  Serial.println("Gate Node sending HEARTBEAT...");
   sendGateEvent(EVENT_HEARTBEAT, false, 0.0f, 0.0f);
 }
 
@@ -240,10 +248,10 @@ void setup() {
   CARRIER_CASE = false;
   carrier.begin();
 
-  Serial.print("Starter enhed: ");
+  Serial.print("Starting device: ");
   Serial.println(DEVICE_ID_GATE);
 
-  // Groent statuslys paa Gate Node
+  // Green LEDs = Gate Node is powered and running
   carrier.leds.fill(carrier.leds.Color(0, 255, 0), 0, 5);
   carrier.leds.show();
 
@@ -251,10 +259,10 @@ void setup() {
   connectWiFiOnce();
   lastWifiAttemptTime = millis();
 
-  // Aktiverer 2s hardware Watchdog Timer
+  // Enable 2s hardware Watchdog so the board reboots itself if it ever hangs
   int actualWdtMs = Watchdog.enable(WATCHDOG_TIMEOUT_MS);
   wdtEnabled = true;
-  Serial.print("Hardware Watchdog aktiv (ms): ");
+  Serial.print("Hardware Watchdog active (ms): ");
   Serial.println(actualWdtMs);
 }
 
