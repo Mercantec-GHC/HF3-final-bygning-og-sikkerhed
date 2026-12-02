@@ -19,10 +19,87 @@ unsigned long lastClimateTime = 0;
 unsigned long lastPinWindow = 0;
 int currentPin = -1;
 bool wdtEnabled = false;
+bool highTempActive = false;
+
+// Draw or clear the red warning frame around the round 240x240 screen when temp > 30 C
+void updateHighTempWarning(bool isHighTemp) {
+  if (isHighTemp == highTempActive) {
+    return; // Nothing changed, skip redrawing
+  }
+  highTempActive = isHighTemp;
+
+  uint16_t borderColor = highTempActive ? ST77XX_RED : ST77XX_BLACK;
+  for (int r = 114; r <= 119; r++) {
+    carrier.display.drawCircle(120, 120, r, borderColor);
+  }
+  carrier.display.drawRect(0, 0, 240, 240, borderColor);
+  carrier.display.drawRect(1, 1, 238, 238, borderColor);
+
+  // Also switch Carrier LEDs between red (heat warning) and green (normal)
+  if (highTempActive) {
+    carrier.leds.fill(carrier.leds.Color(255, 0, 0), 0, 5);
+  } else {
+    carrier.leds.fill(carrier.leds.Color(0, 255, 0), 0, 5);
+  }
+  carrier.leds.show();
+}
+
+// Update small temperature line at the bottom of the screen so we can see live readings on demo day
+void drawClimateText(float tempC, float humPct) {
+  carrier.display.fillRect(50, 202, 140, 16, ST77XX_BLACK);
+  carrier.display.setTextSize(1);
+  carrier.display.setTextColor(tempC > HIGH_TEMP_THRESHOLD_C ? ST77XX_RED : ST77XX_WHITE);
+  carrier.display.setCursor(58, 206);
+
+  char climateLine[32];
+  snprintf(climateLine, sizeof(climateLine), "%.1f C  |  %.0f %%", tempC, humPct);
+  carrier.display.print(climateLine);
+}
+
+// Show diagnostic boot screen (Device ID, Wi-Fi IP, NTP status) for 2.5s at startup
+void showBootSplash() {
+  carrier.display.fillScreen(ST77XX_BLACK);
+  carrier.display.setTextColor(ST77XX_CYAN);
+  carrier.display.setTextSize(2);
+  carrier.display.setCursor(42, 45);
+  carrier.display.print("BOOT CHECK");
+
+  carrier.display.setTextColor(ST77XX_WHITE);
+  carrier.display.setTextSize(1);
+  carrier.display.setCursor(36, 90);
+  carrier.display.print("ID: ");
+  carrier.display.print(DEVICE_ID_GATE);
+
+  carrier.display.setCursor(36, 115);
+  carrier.display.print("IP: ");
+  if (WiFi.status() == WL_CONNECTED) {
+    carrier.display.setTextColor(ST77XX_GREEN);
+    carrier.display.print(WiFi.localIP());
+  } else {
+    carrier.display.setTextColor(ST77XX_YELLOW);
+    carrier.display.print("OFFLINE");
+  }
+
+  carrier.display.setTextColor(ST77XX_WHITE);
+  carrier.display.setCursor(36, 140);
+  carrier.display.print("NTP: ");
+  if (WiFi.status() == WL_CONNECTED && WiFi.getTime() > 0) {
+    carrier.display.setTextColor(ST77XX_GREEN);
+    carrier.display.print("SYNCED");
+  } else {
+    carrier.display.setTextColor(ST77XX_YELLOW);
+    carrier.display.print("WAITING...");
+  }
+
+  unsigned long startWait = millis();
+  while (millis() - startWait < BOOT_SPLASH_DURATION_MS) {
+    // Non-blocking wait before Watchdog is enabled
+  }
+}
 
 // Redraw only the bottom PIN box so the QR code above doesn't flicker every minute
 void drawPinText(int pin) {
-  carrier.display.fillRect(20, 164, 200, 36, ST77XX_BLACK);
+  carrier.display.fillRect(36, 164, 168, 34, ST77XX_BLACK);
   carrier.display.setTextColor(ST77XX_GREEN);
   carrier.display.setTextSize(3);
   carrier.display.setCursor(42, 170);
@@ -58,7 +135,7 @@ void drawCheckInQr(const char* url) {
   // Top title
   carrier.display.setTextColor(ST77XX_WHITE);
   carrier.display.setTextSize(2);
-  carrier.display.setCursor(72, 14);
+  carrier.display.setCursor(72, 18);
   carrier.display.print("CHECK-IN");
 
   // White square behind QR code
@@ -227,6 +304,8 @@ void sendClimateIfDue(unsigned long now) {
   Serial.print(humidity, 1);
   Serial.println(" %");
 
+  drawClimateText(temperature, humidity);
+  updateHighTempWarning(temperature > HIGH_TEMP_THRESHOLD_C);
   sendGateEvent(EVENT_CLIMATE_DATA, true, temperature, humidity);
 }
 
@@ -255,9 +334,16 @@ void setup() {
   carrier.leds.fill(carrier.leds.Color(0, 255, 0), 0, 5);
   carrier.leds.show();
 
-  drawCheckInQr(CHECKIN_URL);
   connectWiFiOnce();
   lastWifiAttemptTime = millis();
+  showBootSplash();
+  drawCheckInQr(CHECKIN_URL);
+
+  // Show initial temperature & humidity right away instead of waiting 30s
+  float initTemp = carrier.Env.readTemperature();
+  float initHum = carrier.Env.readHumidity();
+  drawClimateText(initTemp, initHum);
+  updateHighTempWarning(initTemp > HIGH_TEMP_THRESHOLD_C);
 
   // Enable 2s hardware Watchdog so the board reboots itself if it ever hangs
   int actualWdtMs = Watchdog.enable(WATCHDOG_TIMEOUT_MS);

@@ -28,9 +28,11 @@ const unsigned long ALARM_BLINK_INTERVAL_MS = 250;  // Fast red blink + beep spe
 const unsigned long ACK_COOLDOWN_MS = 5000;         // 5s grace period after ACK so worker can walk away
 const unsigned long TAMPER_COOLDOWN_MS = 5000;      // Avoid spamming tamper events on one bump
 const unsigned long WIFI_RETRY_INTERVAL_MS = 10000; // Retry Wi-Fi every 10s when offline
+const unsigned long BOOT_SPLASH_DURATION_MS = 2500; // Show diagnostic splash for 2.5s at power-up
 const int WATCHDOG_TIMEOUT_MS = 2000;               // Auto-reboot board if loop freezes > 2s
 
 // BLE RSSI filter & physical sensor thresholds
 const int RSSI_WINDOW_SIZE = 5;              // Average the last 5 BLE readings to smooth out noise
 const int RSSI_ALARM_THRESHOLD = -65;        // ~2m distance (-55 is closer/stronger than -65)
+const float HIGH_TEMP_THRESHOLD_C = 30.0f;   // Show red warning border on Gate #1 above 30 C
 const float TAMPER_DELTA_G_THRESHOLD = 0.6f; // Resting gravity is 1.0g; >0.6g jump = board hit/moved
