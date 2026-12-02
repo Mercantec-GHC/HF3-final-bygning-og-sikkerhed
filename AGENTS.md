@@ -73,7 +73,7 @@ Kaldes af `Arduino #2` hvert $1.5\text{ s}$ under aktiv alarm for at slukke loka
 ### 5.3 TOTP 60s PIN-algoritme (`Arduino #1` <-> `C# Backend`)
 For at undgå ekstra HTTP-trafik beregner både `Arduino #1` og C# Backend den 4-cifrede PIN deterministisk ud fra NTP Unix-tid:
 * `TimeWindow = CurrentUnixEpochSeconds / 60`
-* `PIN = (HMAC-SHA256(TotpSecret, TimeWindow) % 9000) + 1000` (4 cifre: `1000–9999`).
+* `PIN = (HMAC-SHA256(TotpSecret, TimeWindow) % 9000) + 1000` (4 cifre: `1000–9999`); `TimeWindow` sendes som decimal UTF-8, nøglen er `TotpSecret` kodet som UTF-8, og digest fortolkes som unsigned big-endian heltal før modulo.
 * Backenden accepterer både `TimeWindow` og `TimeWindow - 1` ($\pm 1\text{ vindue}$) for at håndtere ur-drift ved skift.
 
 ## 6. Koderegler for AI-agenter

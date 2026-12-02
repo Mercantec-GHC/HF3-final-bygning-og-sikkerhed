@@ -13,6 +13,7 @@ self.addEventListener("push", event => {
         badge: "/icon.svg",
         tag: payload.incidentId || "byggeplads-safety-alarm",
         requireInteraction: true,
+        vibrate: [500, 200, 500, 200, 1000],
         data: payload
     };
 

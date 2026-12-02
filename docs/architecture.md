@@ -118,6 +118,12 @@ sequenceDiagram
     API-->>F: Opdaterer hændelse til grøn (Kvitteret)
 ```
 
+### Device Heartbeat & Formand Dashboard
+
+`POST /api/telemetry/event` med `HEARTBEAT` opretter/opdaterer enhedens `LastSeenAt` og online-status. `HeartbeatMonitorService` kontrollerer hvert 5. sekund; efter mere end 15 sekunder uden heartbeat markeres enheden offline (`RADAR OFFLINE`) og sendes til dashboardet via SignalR. `GET /api/devices/{id}/state` leverer sirenestatus og en eventuel engangskommando `CLEAR_ALARM` til Arduino #2.
+
+Formand Dashboard henter `GET /api/devices`, `GET /api/shifts/active` og `GET /api/incidents`, opdaterer live via SignalR og viser temperatur, fugtighed, åbne vagter samt reaktionstid/kvittering. Den bekræftede globale nødknap kalder `POST /api/alerts/broadcast`, som opretter en `EMERGENCY`-hændelse og udsender den via SignalR og Web Push.
+
 ---
 
 ## 5. Arkitektoniske Valg (Kort begrundelse)

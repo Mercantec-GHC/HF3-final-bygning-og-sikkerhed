@@ -12,6 +12,8 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 builder.Services.Configure<WebPushOptions>(builder.Configuration.GetSection(WebPushOptions.SectionName));
 builder.Services.AddSingleton<PushServiceClient>();
 builder.Services.AddScoped<WebPushNotificationService>();
+builder.Services.AddSingleton<TotpPinService>();
+builder.Services.AddHostedService<HeartbeatMonitorService>();
 
 builder.Services.AddControllers();
 builder.Services.AddSignalR();
