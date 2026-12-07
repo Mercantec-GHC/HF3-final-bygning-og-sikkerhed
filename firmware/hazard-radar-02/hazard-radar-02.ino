@@ -28,6 +28,7 @@ unsigned long lastBlinkTime = 0;
 unsigned long lastWifiAttemptTime = 0;
 unsigned long lastAckTime = 0;
 unsigned long lastTamperSentTime = 0;
+unsigned long backendRetryAfter = 0;
 bool inAckCooldown = false;
 bool alarmBlinkOn = false;
 bool wdtEnabled = false;
@@ -177,6 +178,11 @@ bool sendTelemetryEvent(const char* eventType, const char* bleUuid, int rssi) {
     return false;
   }
 
+  // If backend recently failed to connect, back off for 30s so TCP timeouts don't freeze touch buttons & BLE
+  if (backendRetryAfter != 0 && (long)(millis() - backendRetryAfter) < 0) {
+    return false;
+  }
+
   JsonDocument doc;
   doc["eventType"] = eventType;
   if (bleUuid != nullptr) {
@@ -198,13 +204,20 @@ bool sendTelemetryEvent(const char* eventType, const char* bleUuid, int rssi) {
   char signatureHex[65];
   SafetyCrypto::signTelemetryRequest(SHARED_SECRET_KEY, DEVICE_ID_RADAR, timestamp, jsonBody, signatureHex);
 
-  Watchdog.reset();
+  if (wdtEnabled) {
+    Watchdog.disable();
+  }
   wifiClient.stop();
-  if (!wifiClient.connect(SERVER_HOST, SERVER_PORT)) {
-    Watchdog.reset();
-    Serial.println("ERROR: Could not connect to C# backend!");
+  bool connected = wifiClient.connect(SERVER_HOST, SERVER_PORT);
+  if (wdtEnabled) {
+    Watchdog.enable(WATCHDOG_TIMEOUT_MS);
+  }
+  if (!connected) {
+    backendRetryAfter = millis() + BACKEND_OFFLINE_BACKOFF_MS;
+    Serial.println("ERROR: Could not connect to C# backend (pausing HTTP retries for 30s)!");
     return false;
   }
+  backendRetryAfter = 0;
   Watchdog.reset();
 
   char hostHeader[96];
@@ -255,12 +268,23 @@ bool checkRemoteAlarmClear() {
     return false;
   }
 
-  Watchdog.reset();
-  wifiClient.stop();
-  if (!wifiClient.connect(SERVER_HOST, SERVER_PORT)) {
-    Watchdog.reset();
+  if (backendRetryAfter != 0 && (long)(millis() - backendRetryAfter) < 0) {
     return false;
   }
+
+  if (wdtEnabled) {
+    Watchdog.disable();
+  }
+  wifiClient.stop();
+  bool connected = wifiClient.connect(SERVER_HOST, SERVER_PORT);
+  if (wdtEnabled) {
+    Watchdog.enable(WATCHDOG_TIMEOUT_MS);
+  }
+  if (!connected) {
+    backendRetryAfter = millis() + BACKEND_OFFLINE_BACKOFF_MS;
+    return false;
+  }
+  backendRetryAfter = 0;
   Watchdog.reset();
 
   char hostHeader[96];
@@ -320,9 +344,9 @@ void sendHeartbeatIfDue(unsigned long now) {
   }
 
   if (now - lastPrintTime >= HEARTBEAT_INTERVAL_MS) {
-    lastPrintTime = now;
     Serial.println("Sending HEARTBEAT to server...");
     sendTelemetryEvent(EVENT_HEARTBEAT, nullptr, 0);
+    lastPrintTime = millis();
   }
 }
 
