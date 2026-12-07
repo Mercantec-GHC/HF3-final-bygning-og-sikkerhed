@@ -17,6 +17,7 @@ unsigned long lastPinCheckTime = 0;
 unsigned long lastHeartbeatTime = 0;
 unsigned long lastClimateTime = 0;
 unsigned long lastPinWindow = 0;
+unsigned long backendRetryAfter = 0;
 int currentPin = -1;
 bool wdtEnabled = false;
 bool highTempActive = false;
@@ -165,6 +166,10 @@ bool sendGateEvent(const char* eventType, bool includeClimate, float tempC, floa
     return false;
   }
 
+  if (backendRetryAfter != 0 && (long)(millis() - backendRetryAfter) < 0) {
+    return false;
+  }
+
   JsonDocument doc;
   doc["eventType"] = eventType;
   if (includeClimate) {
@@ -184,14 +189,21 @@ bool sendGateEvent(const char* eventType, bool includeClimate, float tempC, floa
   char signatureHex[65];
   SafetyCrypto::signTelemetryRequest(SHARED_SECRET_KEY, DEVICE_ID_GATE, timestamp, jsonBody, signatureHex);
 
-  // Pet Watchdog around network connect so slow Wi-Fi doesn't trigger a reset
-  Watchdog.reset();
+  // Pause Watchdog during TCP connect so an unreachable backend doesn't cause a reboot loop
+  if (wdtEnabled) {
+    Watchdog.disable();
+  }
   wifiClient.stop();
-  if (!wifiClient.connect(SERVER_HOST, SERVER_PORT)) {
-    Watchdog.reset();
-    Serial.println("ERROR: Gate Node could not connect to C# backend!");
+  bool connected = wifiClient.connect(SERVER_HOST, SERVER_PORT);
+  if (wdtEnabled) {
+    Watchdog.enable(WATCHDOG_TIMEOUT_MS);
+  }
+  if (!connected) {
+    backendRetryAfter = millis() + BACKEND_OFFLINE_BACKOFF_MS;
+    Serial.println("ERROR: Gate Node could not connect to C# backend (pausing HTTP retries for 30s)!");
     return false;
   }
+  backendRetryAfter = 0;
   Watchdog.reset();
 
   char hostHeader[96];
@@ -314,10 +326,10 @@ void sendHeartbeatIfDue(unsigned long now) {
   if (now - lastHeartbeatTime < HEARTBEAT_INTERVAL_MS) {
     return;
   }
-  lastHeartbeatTime = now;
 
   Serial.println("Gate Node sending HEARTBEAT...");
   sendGateEvent(EVENT_HEARTBEAT, false, 0.0f, 0.0f);
+  lastHeartbeatTime = millis();
 }
 
 void setup() {
