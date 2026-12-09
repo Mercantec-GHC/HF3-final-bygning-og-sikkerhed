@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="da">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#16202a">
+    <title>Byggeplads Safety – Formand Dashboard</title>
+    <style>
+        :root { color: #16202a; background: #f3f5f7; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+        * { box-sizing: border-box; }
+        body { margin: 0; }
+        main { margin: 0 auto; max-width: 1100px; padding: 2rem 1rem; }
+        header { align-items: center; display: flex; flex-wrap: wrap; gap: 1rem; justify-content: space-between; margin-bottom: 1.5rem; }
+        h1 { margin: 0; }
+        h2 { font-size: 1.2rem; margin: 0; }
+        .status { color: #53606b; }
+        .dashboard-section { margin: 1.5rem 0; }
+        .section-heading { align-items: center; display: flex; flex-wrap: wrap; gap: .75rem; justify-content: space-between; margin-bottom: .75rem; }
+        .table-container { background: #fff; border-radius: .75rem; box-shadow: 0 2px 12px #16202a18; overflow-x: auto; }
+        table { border-collapse: collapse; min-width: 720px; width: 100%; }
+        th, td { border-bottom: 1px solid #e5e9ec; padding: .8rem 1rem; text-align: left; vertical-align: top; }
+        th { background: #eef1f3; font-size: .85rem; text-transform: uppercase; }
+        tr:last-child td { border-bottom: 0; }
+        .alarm { color: #a21924; font-weight: 700; }
+        .acknowledged { color: #167c45; font-weight: 700; }
+        button { background: #b51f2a; border: 0; border-radius: .45rem; color: #fff; cursor: pointer; font: inherit; font-weight: 700; padding: .55rem .8rem; }
+        button.secondary { background: #324454; }
+        button:disabled { cursor: wait; opacity: .6; }
+        .online { color: #167c45; font-weight: 700; }
+        .offline { color: #a21924; font-weight: 700; }
+        .empty { color: #53606b; padding: 2rem; text-align: center; }
+        .error { color: #a21924; }
+        .emergency-status { color: #a21924; font-weight: 700; min-height: 1.2rem; }
+    </style>
+</head>
+<body>
+<main>
+    <header>
+        <div>
+            <h1>Formand Dashboard</h1>
+            <div id="connection-status" class="status">Indlæser…</div>
+        </div>
+        <div>
+            <button id="key-button" class="secondary" type="button">Operator-nøgle</button>
+            <button id="refresh-button" class="secondary" type="button">Opdater</button>
+            <button id="emergency-button" type="button">Udløs global nødknap</button>
+        </div>
+    </header>
+    <p id="emergency-status" class="emergency-status" role="status" aria-live="polite"></p>
+    <section class="dashboard-section" aria-labelledby="devices-title">
+        <div class="section-heading"><h2 id="devices-title">Enhedsstatus</h2></div>
+        <div class="table-container">
+            <table>
+                <thead><tr><th>Enhed</th><th>Status</th><th>Zone</th><th>Alarm</th><th>Temperatur</th><th>Fugtighed</th><th>Sidst set</th></tr></thead>
+                <tbody id="device-rows"><tr><td class="empty" colspan="7">Indlæser enheder…</td></tr></tbody>
+            </table>
+        </div>
+    </section>
+    <section class="dashboard-section" aria-labelledby="shifts-title">
+        <div class="section-heading"><h2 id="shifts-title">Aktive vagter</h2></div>
+        <div class="table-container">
+            <table>
+                <thead><tr><th>Medarbejder</th><th>BLE-tag</th><th>Check ind</th><th>Status</th></tr></thead>
+                <tbody id="shift-rows"><tr><td class="empty" colspan="4">Indlæser vagter…</td></tr></tbody>
+            </table>
+        </div>
+    </section>
+    <section class="dashboard-section" aria-labelledby="security-audit-title">
+        <div class="section-heading"><h2 id="security-audit-title">Security Audit Log</h2></div>
+        <div class="table-container" aria-label="Sikkerhedshændelser">
+        <table>
+            <thead>
+            <tr>
+                <th>Tidspunkt</th>
+                <th>Event</th>
+                <th>Enhed</th>
+                <th>BLE-tag</th>
+                <th>Status</th>
+                <th>Ack-kilde</th>
+            </tr>
+            </thead>
+            <tbody id="security-audit-rows"><tr><td class="empty" colspan="6">Indlæser sikkerhedshændelser…</td></tr></tbody>
+        </table>
+        </div>
+    </section>
+    <section class="dashboard-section" aria-labelledby="incidents-title">
+        <div class="section-heading"><h2 id="incidents-title">Alarmoversigt</h2></div>
+        <div class="table-container" aria-label="Registrerede alarmer">
+        <table>
+            <thead>
+            <tr>
+                <th>Tidspunkt</th>
+                <th>Type</th>
+                <th>Enhed</th>
+                <th>Status</th>
+                <th>Reaktion</th>
+                <th>Handling</th>
+            </tr>
+            </thead>
+            <tbody id="incident-rows"><tr><td class="empty" colspan="6">Indlæser alarmer…</td></tr></tbody>
+        </table>
+        </div>
+    </section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js" crossorigin="anonymous"></script>
+<script>
+(() => {
+    const incidentRows = document.getElementById("incident-rows");
+    const securityAuditRows = document.getElementById("security-audit-rows");
+    const deviceRows = document.getElementById("device-rows");
+    const shiftRows = document.getElementById("shift-rows");
+    const status = document.getElementById("connection-status");
+    const emergencyStatus = document.getElementById("emergency-status");
+    const refresh = document.getElementById("refresh-button");
+    const keyButton = document.getElementById("key-button");
+    const emergencyButton = document.getElementById("emergency-button");
+    const incidents = new Map();
+    let operatorKey = sessionStorage.getItem("operatorApiKey")
+        || window.prompt("Indtast operator-nøgle:")
+        || "";
+    if (operatorKey) sessionStorage.setItem("operatorApiKey", operatorKey);
+    const operatorHeaders = () => ({ "X-Operator-Key": operatorKey || "" });
+
+    keyButton.addEventListener("click", () => {
+        const entered = window.prompt("Indtast operator-nøgle:", operatorKey);
+        if (entered !== null) {
+            operatorKey = entered.trim();
+            sessionStorage.setItem("operatorApiKey", operatorKey);
+            void loadDashboard();
+        }
+    });
+
+    const formatDate = value => value ? new Date(value).toLocaleString("da-DK") : "–";
+    const escapeHtml = value => String(value ?? "").replace(/[&<>'"]/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[character]));
+
+    function renderIncidents() {
+        const values = [...incidents.values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        if (values.length === 0) {
+            incidentRows.innerHTML = '<tr><td class="empty" colspan="6">Ingen registrerede alarmer</td></tr>';
+            return;
+        }
+        incidentRows.innerHTML = values.map(incident => {
+            const acknowledged = incident.status === "ACKNOWLEDGED";
+            return `<tr>
+                <td>${escapeHtml(formatDate(incident.createdAt))}</td>
+                <td>${escapeHtml(incident.eventType)}</td>
+                <td>${escapeHtml(incident.deviceId)}</td>
+                <td class="${acknowledged ? "acknowledged" : "alarm"}">${escapeHtml(incident.status)}</td>
+                <td>${incident.reactionTimeSeconds == null ? "–" : `${escapeHtml(incident.reactionTimeSeconds)} s`}</td>
+                <td>${acknowledged ? escapeHtml(incident.ackSource || "Kvitteret") : `<button type="button" data-ack="${escapeHtml(incident.id)}">Forstået</button>`}</td>
+            </tr>`;
+        }).join("");
+    }
+
+    async function loadIncidents() {
+        const response = await fetch("/api/incidents");
+        if (!response.ok) throw new Error(`Alarmer: HTTP ${response.status}`);
+        const result = await response.json();
+        incidents.clear();
+        result.forEach(incident => incidents.set(incident.id, incident));
+        renderIncidents();
+    }
+
+    async function loadSecurityAudit() {
+        const response = await fetch("/api/incidents/security", { headers: operatorHeaders() });
+        if (!response.ok) throw new Error(`Sikkerhedslog: HTTP ${response.status}`);
+        const events = await response.json();
+        if (events.length === 0) {
+            securityAuditRows.innerHTML = '<tr><td class="empty" colspan="6">Ingen sikkerhedshændelser registreret</td></tr>';
+            return;
+        }
+        securityAuditRows.innerHTML = events.map(event => `<tr>
+            <td>${escapeHtml(formatDate(event.createdAt))}</td>
+            <td class="${event.status === "ACKNOWLEDGED" ? "acknowledged" : "alarm"}">${escapeHtml(event.eventType)}</td>
+            <td>${escapeHtml(event.deviceId)}</td>
+            <td>${escapeHtml(event.bleUuid || "–")}</td>
+            <td>${escapeHtml(event.status)}</td>
+            <td>${escapeHtml(event.ackSource || "–")}</td>
+        </tr>`).join("");
+    }
+
+    async function loadDevices() {
+        const response = await fetch("/api/devices", { headers: operatorHeaders() });
+        if (!response.ok) throw new Error(`Enheder: HTTP ${response.status}`);
+        const devices = await response.json();
+        if (devices.length === 0) {
+            deviceRows.innerHTML = '<tr><td class="empty" colspan="7">Ingen enheder har sendt heartbeat endnu</td></tr>';
+            return;
+        }
+        deviceRows.innerHTML = devices.map(device => `<tr>
+            <td>${escapeHtml(device.deviceId)}</td>
+            <td class="${device.isOnline ? "online" : "offline"}">${device.isOnline ? "ONLINE" : "RADAR OFFLINE"}</td>
+            <td>${escapeHtml(device.zoneState)}</td>
+            <td class="${device.alarmActive ? "alarm" : "acknowledged"}">${device.alarmActive ? "AKTIV" : "Ingen"}</td>
+            <td>${device.lastTemperature == null ? "–" : `${escapeHtml(device.lastTemperature)} °C`}</td>
+            <td>${device.lastHumidity == null ? "–" : `${escapeHtml(device.lastHumidity)} %`}</td>
+            <td>${escapeHtml(formatDate(device.lastSeenAt))}</td>
+        </tr>`).join("");
+    }
+
+    async function loadActiveShifts() {
+        const response = await fetch("/api/shifts/active", { headers: operatorHeaders() });
+        if (!response.ok) throw new Error(`Vagter: HTTP ${response.status}`);
+        const shifts = await response.json();
+        if (shifts.length === 0) {
+            shiftRows.innerHTML = '<tr><td class="empty" colspan="4">Ingen aktive vagter</td></tr>';
+            return;
+        }
+        shiftRows.innerHTML = shifts.map(shift => `<tr>
+            <td>${escapeHtml(shift.fullName)}</td>
+            <td>${escapeHtml(shift.bleBeaconUuid)}</td>
+            <td>${escapeHtml(formatDate(shift.checkInTime))}</td>
+            <td class="${shift.isActive ? "online" : "offline"}">${shift.isActive ? "AKTIV" : "AFSLUTTET"}</td>
+        </tr>`).join("");
+    }
+
+    async function loadDashboard() {
+        status.textContent = "Opdaterer dashboard…";
+        const results = await Promise.allSettled([loadIncidents(), loadSecurityAudit(), loadDevices(), loadActiveShifts()]);
+        const failures = results.filter(result => result.status === "rejected");
+        if (failures.length > 0) {
+            status.textContent = failures.map(result => result.reason.message).join(" · ");
+        } else {
+            status.textContent = `Opdateret ${new Date().toLocaleTimeString("da-DK")}`;
+        }
+    }
+
+    incidentRows.addEventListener("click", async event => {
+        const button = event.target.closest("button[data-ack]");
+        if (!button) return;
+        button.disabled = true;
+        try {
+            const response = await fetch(`/api/incidents/${encodeURIComponent(button.dataset.ack)}/ack`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", ...operatorHeaders() },
+                body: JSON.stringify({ ackSource: "DASHBOARD" })
+            });
+            if (!response.ok) throw new Error(`ACK kunne ikke sendes (${response.status})`);
+            await loadDashboard();
+        } catch (error) {
+            status.textContent = error.message;
+            button.disabled = false;
+        }
+    });
+
+    emergencyButton.addEventListener("click", async () => {
+        if (!window.confirm("Udløs global alarm til alle tilmeldte arbejdere?")) return;
+        emergencyButton.disabled = true;
+        emergencyStatus.textContent = "Sender global alarm…";
+        try {
+            const response = await fetch("/api/alerts/broadcast", {
+                method: "POST",
+                headers: operatorHeaders()
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message || `Nødknap fejlede (${response.status}).`);
+            emergencyStatus.textContent = `Global alarm sendt ${formatDate(result.createdAt)}.`;
+            await loadDashboard();
+        } catch (error) {
+            emergencyStatus.textContent = error.message;
+        } finally {
+            emergencyButton.disabled = false;
+        }
+    });
+
+    refresh.addEventListener("click", loadDashboard);
+    void loadDashboard();
+    window.setInterval(loadDashboard, 10000);
+
+    if (window.signalR) {
+        const connection = new signalR.HubConnectionBuilder().withUrl("/hubs/safety").withAutomaticReconnect().build();
+        connection.on("TriggerAlarm", notification => {
+            incidents.set(notification.incidentId, {
+                id: notification.incidentId,
+                eventType: notification.eventType,
+                deviceId: notification.deviceId,
+                status: "DETECTED",
+                createdAt: notification.createdAt,
+                reactionTimeSeconds: null,
+                ackSource: null
+            });
+            renderIncidents();
+            void Promise.all([loadSecurityAudit(), loadDevices(), loadActiveShifts()]);
+        });
+        connection.on("ClearAlarm", loadDashboard);
+        connection.on("DeviceStateChanged", loadDevices);
+        connection.onreconnected(() => connection.invoke("JoinSafetyChannel"));
+        connection.start().then(() => connection.invoke("JoinSafetyChannel")).catch(() => { status.textContent = "SignalR ikke forbundet"; });
+    }
+})();
+</script>
+</body>
+</html>

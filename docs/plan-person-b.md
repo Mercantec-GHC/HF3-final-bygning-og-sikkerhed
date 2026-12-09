@@ -22,9 +22,13 @@
 
 | Endepunkt / Hub | Kaldende part | Ansvar |
 | :--- | :--- | :--- |
-| `POST /api/telemetry/event` | Arduino #1 & #2 | Modtager `CRANE_RADAR`, `CLIMATE_DATA`, `SECURITY_TAMPER`, `LOCAL_ACK`, `HEARTBEAT`. |
-| `GET /api/devices/{id}/state` | Arduino #2 | Returnerer `{"alarmActive": bool, "zoneState": "ACTIVE", "command": "CLEAR_ALARM" \| "NONE"}`. |
-| `POST /api/shifts/checkin` | Arbejder PWA | Validerer $60\text{ s}$ PIN, kobler `BleBeaconUuid` og gemmer `PushSubscriptionJson`. |
+| `POST /api/telemetry/event` | Arduino #1 & #2 | Modtager `CRANE_RADAR`, `CLIMATE_DATA`, `SECURITY_TAMPER`, `LOCAL_ACK`, `HEARTBEAT`; `CLIMATE_DATA` opdaterer seneste måling og udløser `HIGH_TEMP` ved temperatur over $30^\circ\text{C}$. |
+| `GET /api/devices/{id}/state` | Arduino #2 | Returnerer `{"alarmActive": bool, "zoneState": "ACTIVE", "command": "CLEAR_ALARM" \| "NONE"}`; `CLEAR_ALARM` leveres én gang, hvorefter `alarmActive: false` fortsat er autoritativ. |
+| `GET /api/devices` | Formand Dashboard | Returnerer enhedsstatus, seneste heartbeat, klima og `IsOnline` (`false` efter mere end 15 s uden heartbeat). |
+| `GET /api/shifts/active` | Formand Dashboard | Returnerer åbne vagter med arbejder, BLE-tag og check-in-tid. |
+| `POST /api/alerts/broadcast` | Formand Dashboard | Opretter en `EMERGENCY`-hændelse og udsender via SignalR + Web Push. |
+| `GET /api/shifts/beacons` | Arbejder PWA | Returnerer BLE-tags, som ikke har en aktiv vagt, til check-in-formularens valgliste. |
+| `POST /api/shifts/checkin` | Arbejder PWA | Validerer aktuelt/forrige $60\text{ s}$ PIN-vindue, opretter eller finder arbejder/vagt ud fra `BleBeaconUuid` og gemmer valgfri `PushSubscriptionJson`. |
 | `POST /api/incidents/{id}/ack` | Arbejder PWA | Sætter `ACKNOWLEDGED`, beregner `ReactionTimeSeconds` og rydder alarmflaget på `DeviceStates`. |
 | `POST /api/alerts/broadcast` | Formand / DMI | Udsender global alarm (`STRONG_WIND`, `SHELTER`) via SignalR + Web Push. |
 | `/hubs/safety` (`SafetyHub`) | Backend $\leftrightarrow$ UI | Realtids-opdatering af mobil PWA og Formand Dashboard. |
@@ -68,10 +72,10 @@ if (activeShift is null)
 ### Sprint 2: `MUST HAVE` — Web Push, Check-in, Heartbeat & Dashboard (21. — 27. november)
 * **21.–22. nov (Lør–Søn):** Generer VAPID-nøgler, installer `Lib.Net.Http.WebPush` og opret `frontend/pwa/manifest.json`.
 * **23. nov (Man):** Skriv `frontend/pwa/sw.js` (`Service Worker`) og `WebPushNotificationService` i C#; verificer push-alarm på låst Android/iOS-telefon.
-* **24. nov (Tir):** Byg QR check-in formular i PWA'en (navn + PIN + BLE-tag valg) samt lydalarm og `navigator.vibrate()`.
-* **25. nov (Ons):** Implementer $60\text{ s}$ TOTP PIN-validering i `POST /api/shifts/checkin` og lagring af `CLIMATE_DATA` fra `Arduino #1` (`HIGH_TEMP` alarm ved $>30^\circ\text{C}$).
-* **26. nov (Tor):** Byg `GET /api/devices/{id}/state` til Person A's `Arduino #2` og `HeartbeatMonitorService` (`RADAR OFFLINE` ved $>15\text{ s}$ udfald).
-* **27. nov (Fre) — MILEPÆL 2 (`v0.2-core`):** Færdiggør Formand Dashboard (`frontend/dashboard/`: live enhedsstatus, aktive vagter, reaktionstider og global nødknap). *Alle `Must have`-krav er nu 100 % færdige og testede.*
+* **24. nov (Tir):** Byg QR check-in formular i PWA'en (navn + PIN + BLE-tag valg), push-tilmelding, syntetisk lydalarm og `navigator.vibrate()`.
+* **25. nov (Ons):** Implementer $60\text{ s}$ TOTP PIN-validering i `POST /api/shifts/checkin`, lagring af `CLIMATE_DATA` fra `Arduino #1` og `HIGH_TEMP` alarm ved temperatur over $30^\circ\text{C}$.
+* **26. nov (Tor):** Byg `GET /api/devices/{id}/state` til Person A's `Arduino #2` og `HeartbeatMonitorService` (`RADAR OFFLINE` ved $>15\text{ s}$ udfald); send online/offline-opdateringer til dashboard via SignalR.
+* **27. nov (Fre) — MILEPÆL 2 (`v0.2-core`):** Færdiggør Formand Dashboard (`frontend/dashboard/`: live enhedsstatus, aktive vagter, reaktionstider og bekræftet global nødknap). Kodeflowet er implementeret; fysisk Arduino-, PostgreSQL- og låst-telefon-E2E-test skal gennemføres i driftsmiljøet.
 
 ### Sprint 3: `SHOULD HAVE` — Cybersecurity & DMI Vejrdata (28. november — 4. december)
 * **28.–29. nov (Lør–Søn):** Skriv `HmacAuthenticationMiddleware` i C# med `FixedTimeEquals` og $5\text{ s}$ replay-vindue.

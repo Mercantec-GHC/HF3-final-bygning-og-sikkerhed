@@ -31,6 +31,7 @@ Thumbs.db
 *.key
 /backend/.env
 /backend/src/ByggepladsSafety.Api/appsettings.json
+/backend/src/ByggepladsSafety.Api/appsettings.Local.json
 
 # Docker volumes
 postgres-data/

@@ -47,6 +47,31 @@ H3-project/
 
 ---
 
+## Lokal backend-konfiguration
+
+1. Kopier `.env.example` til `.env`, og vælg sikre lokale PostgreSQL-værdier.
+2. Start databasen: `docker compose up -d postgres`.
+3. Gem PostgreSQL-forbindelsen i User Secrets:
+   ```bash
+   dotnet user-secrets set "ConnectionStrings:SafetyDb" "Host=localhost;Port=5432;Database=byggeplads_safety;Username=safety_admin;Password=<password>" --project backend/src/ByggepladsSafety.Api/ByggepladsSafety.Api.csproj
+   ```
+4. Gem HMAC, TOTP og Web Push-secrets i User Secrets eller production environment variables. Se `backend/src/ByggepladsSafety.Api/appsettings.example.json` for nøglestrukturen.
+5. Anvend EF Core-migreringen:
+   ```bash
+   dotnet ef database update --project backend/src/ByggepladsSafety.Api/ByggepladsSafety.Api.csproj --startup-project backend/src/ByggepladsSafety.Api/ByggepladsSafety.Api.csproj
+   ```
+6. Efter migreringen, opret append-only rollen ved at køre `backend/scripts/incident-append-only.sql` som PostgreSQL-administrator. Indsæt derefter et sikkert password på `safety_app` og brug kun denne rolle i runtime-appen.
+
+HMAC er deaktiveret i Development-konfigurationen og aktiveres som standard i production. Produktionsmiljøet skal afslutte opstarten, hvis `Security:HmacSharedSecret` eller `Security:OperatorApiKey` mangler. Formand Dashboard sender operator-nøglen i `X-Operator-Key`; PWA-ACK sender det aktuelle 4-cifrede PIN i `X-Worker-Pin`.
+
+## Web Push-konfiguration
+
+Opret lokale VAPID-nøgler med `pwsh -File backend/scripts/Generate-VapidKeys.ps1`. Nøglerne gemmes i .NET User Secrets og vises ikke i output; commit dem aldrig. Produktion skal bruge tilsvarende secret/environment configuration. PWA'en henter den offentlige nøgle fra `GET /api/push/public-key`. Push sendes til arbejdere med en gemt browser-subscription og en aktiv vagt; subscription opbevares i `Worker.PushSubscriptionJson`.
+
+Manifest og Service Worker hostes fra backendens `wwwroot` (`/manifest.json`, `/sw.js`). Web Push kræver HTTPS (localhost er tilladt i udvikling), brugerens tilladelse og en gyldig subscription. Verificering på en fysisk låst telefon kræver en tilgængelig Android/iOS-enhed.
+
+---
+
 ## Dokumentation
 
 * [AGENTS.md](./AGENTS.md) — Regler for AI-agenter og fælles API-kontrakt.
