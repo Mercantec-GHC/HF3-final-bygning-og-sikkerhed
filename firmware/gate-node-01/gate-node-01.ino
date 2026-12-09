@@ -8,6 +8,10 @@
 #include <safety_crypto.h>
 #include <arduino_secrets.h>
 
+#ifndef TOTP_SECRET_KEY
+#define TOTP_SECRET_KEY SHARED_SECRET_KEY
+#endif
+
 MKRIoTCarrier carrier;
 WiFiClient wifiClient;
 
@@ -292,7 +296,7 @@ void updateTotpPinIfDue(unsigned long now) {
   unsigned long window = unixEpoch / 60UL;
   if (window != lastPinWindow) {
     lastPinWindow = window;
-    currentPin = SafetyCrypto::computeTotpPin(SHARED_SECRET_KEY, unixEpoch);
+    currentPin = SafetyCrypto::computeTotpPin(TOTP_SECRET_KEY, unixEpoch);
     drawPinText(currentPin);
 
     Serial.print("New 60s TOTP PIN: ");

@@ -41,6 +41,7 @@
             <div id="connection-status" class="status">Indlæser…</div>
         </div>
         <div>
+            <button id="key-button" class="secondary" type="button">Operator-nøgle</button>
             <button id="refresh-button" class="secondary" type="button">Opdater</button>
             <button id="emergency-button" type="button">Udløs global nødknap</button>
         </div>
@@ -111,12 +112,23 @@
     const status = document.getElementById("connection-status");
     const emergencyStatus = document.getElementById("emergency-status");
     const refresh = document.getElementById("refresh-button");
+    const keyButton = document.getElementById("key-button");
     const emergencyButton = document.getElementById("emergency-button");
     const incidents = new Map();
-    const operatorKey = sessionStorage.getItem("operatorApiKey")
-        || window.prompt("Indtast operator-nøgle:");
+    let operatorKey = sessionStorage.getItem("operatorApiKey")
+        || window.prompt("Indtast operator-nøgle:")
+        || "";
     if (operatorKey) sessionStorage.setItem("operatorApiKey", operatorKey);
     const operatorHeaders = () => ({ "X-Operator-Key": operatorKey || "" });
+
+    keyButton.addEventListener("click", () => {
+        const entered = window.prompt("Indtast operator-nøgle:", operatorKey);
+        if (entered !== null) {
+            operatorKey = entered.trim();
+            sessionStorage.setItem("operatorApiKey", operatorKey);
+            void loadDashboard();
+        }
+    });
 
     const formatDate = value => value ? new Date(value).toLocaleString("da-DK") : "–";
     const escapeHtml = value => String(value ?? "").replace(/[&<>'"]/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[character]));

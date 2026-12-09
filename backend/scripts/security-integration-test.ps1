@@ -1,6 +1,7 @@
 param(
 	[string]$BaseUrl = "http://localhost:5085",
 	[string]$Secret,
+	[string]$OperatorKey = "dev-operator-key-2026",
 	[string]$DeviceId
 )
 
@@ -91,7 +92,8 @@ $tamperBody = '{"eventType":"SECURITY_TAMPER","zoneState":"ACTIVE"}'
 $tamper = Invoke-SignedPost -JsonBody $tamperBody
 if ($tamper -ne 200) { $failures += "Tamper telemetry should return 200, got $tamper." }
 
-$securityAudit = Invoke-RestMethod -Uri "$BaseUrl/api/incidents/security"
+$operatorHeaders = if ([string]::IsNullOrWhiteSpace($OperatorKey)) { @{} } else { @{ "X-Operator-Key" = $OperatorKey } }
+$securityAudit = Invoke-RestMethod -Uri "$BaseUrl/api/incidents/security" -Headers $operatorHeaders
 $testIncidents = @($securityAudit | Where-Object { $_.deviceId -eq $DeviceId })
 $securityEventTypes = @($testIncidents | ForEach-Object { $_.eventType })
 foreach ($requiredEvent in @("SECURITY_HMAC_REJECTED", "SECURITY_SPOOF", "SECURITY_TAMPER")) {
@@ -104,6 +106,7 @@ foreach ($incident in $testIncidents) {
 	$ackStatus = Invoke-StatusRequest `
 		-Uri "$BaseUrl/api/incidents/$($incident.id)/ack" `
 		-Method "POST" `
+		-Headers $operatorHeaders `
 		-Body $ackBody
 	if ($ackStatus -ne 200) { $failures += "Could not clear test incident $($incident.id): HTTP $ackStatus." }
 }

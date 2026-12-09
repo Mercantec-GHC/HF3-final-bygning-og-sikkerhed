@@ -18,6 +18,8 @@ const char* WORKER_BEACON_UUID = "f7826da6-4fa2-4e98-8024-bc5b71e0893e";
 // Points to "/" because the worker PWA (index.html) is served from wwwroot root
 const char* CHECKIN_URL = "https://safety.byggeplads.dk/";
 
-// Shared secret for both 60s TOTP PIN and HMAC-SHA256 signing
-// Must match Security:TotpSeed and Security:HmacSharedSecret on the C# backend
+// Shared secrets for 60s TOTP PIN and HMAC-SHA256 signing
+// TOTP_SECRET_KEY matches Security:TotpSeed ("20261117" in appsettings.Development.json)
+// SHARED_SECRET_KEY matches Security:HmacSharedSecret on the C# backend
+#define TOTP_SECRET_KEY "20261117"
 const char* SHARED_SECRET_KEY = "byggeplads-hmac-secret-key-2026-h3";

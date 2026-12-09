@@ -16,7 +16,8 @@
 
     let activeIncidentId = null;
     let checkedInPin = null;
-    let hasCheckedIn = false;
+    let activeShiftId = localStorage.getItem("activeShiftId") || null;
+    let hasCheckedIn = Boolean(activeShiftId);
     let alarmAudioContext = null;
     let alarmOscillator = null;
     let alarmGain = null;
@@ -195,6 +196,11 @@
 
             hasCheckedIn = true;
             checkedInPin = String(values.get("pin") || "");
+            activeShiftId = String(result.shiftId || "");
+            if (activeShiftId) {
+                localStorage.setItem("activeShiftId", activeShiftId);
+                localStorage.setItem("activeWorkerName", String(result.fullName || ""));
+            }
             checkInPanel.hidden = true;
             title.textContent = "Du er checket ind";
             message.textContent = `Velkommen, ${result.fullName}`;
@@ -219,7 +225,8 @@
                     method: "POST",
                     headers: {
                         "Content-Type": "application/json",
-                        "X-Worker-Pin": checkedInPin || ""
+                        "X-Worker-Pin": checkedInPin || "",
+                        "X-Shift-Id": activeShiftId || ""
                     },
                     body: JSON.stringify({ ackSource: "PHONE_PWA" })
                 });
@@ -248,6 +255,12 @@
         checkInStatus.textContent = "";
     });
     loadAvailableBeacons();
+    if (hasCheckedIn) {
+        checkInPanel.hidden = true;
+        const savedName = localStorage.getItem("activeWorkerName");
+        title.textContent = "Du er checket ind";
+        message.textContent = savedName ? `Velkommen, ${savedName}` : "Aktiv vagt registreret";
+    }
 
     const isIosSafari = /iphone|ipad|ipod/i.test(navigator.userAgent)
         && /safari/i.test(navigator.userAgent)
