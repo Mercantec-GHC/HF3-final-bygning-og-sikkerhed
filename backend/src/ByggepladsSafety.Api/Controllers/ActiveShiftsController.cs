@@ -1,4 +1,5 @@
 using ByggepladsSafety.Api.Data;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -15,6 +16,7 @@ public sealed class ActiveShiftsController : ControllerBase
         this.db = db;
     }
 
+    [Authorize(Policy = "Operator")]
     [HttpGet("active")]
     public async Task<ActionResult<IReadOnlyList<ActiveShiftResponse>>> GetActiveShifts(
         CancellationToken cancellationToken)

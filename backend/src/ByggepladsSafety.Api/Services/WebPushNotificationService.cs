@@ -57,12 +57,15 @@ public sealed class WebPushNotificationService
         {
             Subject = options.Subject
         };
+        var body = alarm.EventType.Equals("STRONG_WIND", StringComparison.OrdinalIgnoreCase)
+            ? "Advarsel: stærk vind over 15 m/s. Følg byggepladsens sikkerhedsinstrukser."
+            : "Fare registreret. Forlad farezonen.";
         var payload = JsonSerializer.Serialize(new AlarmPushPayload(
             alarm.IncidentId,
             alarm.EventType,
             alarm.DeviceId,
             alarm.BleUuid,
-            "Fare registreret. Forlad farezonen.",
+            body,
             "/"), PayloadJsonOptions);
         var message = new PushMessage(payload)
         {
@@ -80,7 +83,9 @@ public sealed class WebPushNotificationService
                     worker.PushSubscriptionJson!,
                     SubscriptionJsonOptions);
                 if (savedSubscription is null
-                    || string.IsNullOrWhiteSpace(savedSubscription.Endpoint)
+                    || !Uri.TryCreate(savedSubscription.Endpoint, UriKind.Absolute, out var endpoint)
+                    || endpoint.Scheme != Uri.UriSchemeHttps
+                    || !IsAllowedPushEndpoint(endpoint)
                     || string.IsNullOrWhiteSpace(savedSubscription.Keys?.P256Dh)
                     || string.IsNullOrWhiteSpace(savedSubscription.Keys.Auth))
                 {
@@ -89,7 +94,7 @@ public sealed class WebPushNotificationService
 
                 subscription = new PushSubscription
                 {
-                    Endpoint = savedSubscription.Endpoint
+                    Endpoint = endpoint.AbsoluteUri
                 };
                 subscription.SetKey(PushEncryptionKeyName.P256DH, savedSubscription.Keys.P256Dh);
                 subscription.SetKey(PushEncryptionKeyName.Auth, savedSubscription.Keys.Auth);
@@ -132,6 +137,17 @@ public sealed class WebPushNotificationService
         {
             await db.SaveChangesAsync(cancellationToken);
         }
+    }
+
+    private static bool IsAllowedPushEndpoint(Uri endpoint)
+    {
+        var host = endpoint.Host.ToLowerInvariant();
+        return host.EndsWith(".googleapis.com", StringComparison.Ordinal)
+            || host.Equals("fcm.googleapis.com", StringComparison.Ordinal)
+            || host.Equals("updates.push.services.mozilla.com", StringComparison.Ordinal)
+            || host.Equals("push.services.mozilla.com", StringComparison.Ordinal)
+            || host.EndsWith(".notify.windows.com", StringComparison.Ordinal)
+            || host.Equals("web.push.apple.com", StringComparison.Ordinal);
     }
 
     private sealed record BrowserPushSubscription(
