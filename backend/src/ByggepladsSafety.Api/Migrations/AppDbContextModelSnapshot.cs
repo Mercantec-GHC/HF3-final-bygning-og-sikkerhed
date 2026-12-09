@@ -22,36 +22,108 @@ namespace ByggepladsSafety.Api.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
-            modelBuilder.Entity("ByggepladsSafety.Api.Models.Incidents", b =>
+            modelBuilder.Entity("ByggepladsSafety.Api.Models.DeviceState", b =>
                 {
-                    b.Property<int>("Id")
+                    b.Property<string>("DeviceId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<bool>("AlarmActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("IsOnline")
+                        .HasColumnType("boolean");
+
+                    b.Property<double?>("LastHumidity")
+                        .HasColumnType("double precision");
+
+                    b.Property<DateTimeOffset>("LastSeenAt")
                         .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<double?>("LastTemperature")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("PendingCommand")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("ZoneState")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("DeviceId");
+
+                    b.ToTable("DeviceStates", (string)null);
+                });
+
+            modelBuilder.Entity("ByggepladsSafety.Api.Models.Incident", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AckSource")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTimeOffset?>("AcknowledgedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("BleUuid")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<string>("DeviceId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<double?>("Humidity")
+                        .HasColumnType("double precision");
+
+                    b.Property<int?>("ReactionTimeSeconds")
                         .HasColumnType("integer");
 
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
-
-                    b.Property<int>("ShiftId")
+                    b.Property<int?>("RssiValue")
                         .HasColumnType("integer");
 
-                    b.Property<int>("WorkerId")
-                        .HasColumnType("integer");
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<double?>("Temperature")
+                        .HasColumnType("double precision");
+
+                    b.Property<Guid?>("WorkerId")
+                        .HasColumnType("uuid");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("ShiftId");
-
                     b.HasIndex("WorkerId");
 
-                    b.ToTable("Incidents");
+                    b.ToTable("Incidents", (string)null);
                 });
 
             modelBuilder.Entity("ByggepladsSafety.Api.Models.Shift", b =>
                 {
-                    b.Property<int>("Id")
+                    b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("integer");
-
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+                        .HasColumnType("uuid");
 
                     b.Property<DateTimeOffset>("CheckInTime")
                         .HasColumnType("timestamp with time zone");
@@ -65,53 +137,49 @@ namespace ByggepladsSafety.Api.Migrations
                     b.Property<DateTimeOffset?>("LastHeartbeat")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<int>("WorkerId")
-                        .HasColumnType("integer");
+                    b.Property<Guid>("WorkerId")
+                        .HasColumnType("uuid");
 
                     b.HasKey("Id");
 
                     b.HasIndex("WorkerId");
 
-                    b.ToTable("Shift");
+                    b.ToTable("Shifts", (string)null);
                 });
 
             modelBuilder.Entity("ByggepladsSafety.Api.Models.Worker", b =>
                 {
-                    b.Property<int>("Id")
+                    b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("integer");
+                        .HasColumnType("uuid");
 
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+                    b.Property<string>("BleBeaconUuid")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
 
-                    b.Property<int?>("Age")
-                        .HasColumnType("integer");
+                    b.Property<string>("FullName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
 
-                    b.Property<string>("FirstName")
-                        .HasColumnType("text");
-
-                    b.Property<string>("LastName")
+                    b.Property<string>("PushSubscriptionJson")
                         .HasColumnType("text");
 
                     b.HasKey("Id");
 
-                    b.ToTable("Worker");
+                    b.HasIndex("BleBeaconUuid")
+                        .IsUnique();
+
+                    b.ToTable("Workers", (string)null);
                 });
 
-            modelBuilder.Entity("ByggepladsSafety.Api.Models.Incidents", b =>
+            modelBuilder.Entity("ByggepladsSafety.Api.Models.Incident", b =>
                 {
-                    b.HasOne("ByggepladsSafety.Api.Models.Shift", "Shift")
-                        .WithMany("Incidents")
-                        .HasForeignKey("ShiftId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
                     b.HasOne("ByggepladsSafety.Api.Models.Worker", "Worker")
                         .WithMany("Incidents")
                         .HasForeignKey("WorkerId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.Navigation("Shift");
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Worker");
                 });
@@ -121,15 +189,10 @@ namespace ByggepladsSafety.Api.Migrations
                     b.HasOne("ByggepladsSafety.Api.Models.Worker", "Worker")
                         .WithMany("Shifts")
                         .HasForeignKey("WorkerId")
-                        .OnDelete(DeleteBehavior.Restrict)
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
                     b.Navigation("Worker");
-                });
-
-            modelBuilder.Entity("ByggepladsSafety.Api.Models.Shift", b =>
-                {
-                    b.Navigation("Incidents");
                 });
 
             modelBuilder.Entity("ByggepladsSafety.Api.Models.Worker", b =>

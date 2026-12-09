@@ -113,6 +113,10 @@
     const refresh = document.getElementById("refresh-button");
     const emergencyButton = document.getElementById("emergency-button");
     const incidents = new Map();
+    const operatorKey = sessionStorage.getItem("operatorApiKey")
+        || window.prompt("Indtast operator-nøgle:");
+    if (operatorKey) sessionStorage.setItem("operatorApiKey", operatorKey);
+    const operatorHeaders = () => ({ "X-Operator-Key": operatorKey || "" });
 
     const formatDate = value => value ? new Date(value).toLocaleString("da-DK") : "–";
     const escapeHtml = value => String(value ?? "").replace(/[&<>'"]/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[character]));
@@ -146,7 +150,7 @@
     }
 
     async function loadSecurityAudit() {
-        const response = await fetch("/api/incidents/security");
+        const response = await fetch("/api/incidents/security", { headers: operatorHeaders() });
         if (!response.ok) throw new Error(`Sikkerhedslog: HTTP ${response.status}`);
         const events = await response.json();
         if (events.length === 0) {
@@ -164,7 +168,7 @@
     }
 
     async function loadDevices() {
-        const response = await fetch("/api/devices");
+        const response = await fetch("/api/devices", { headers: operatorHeaders() });
         if (!response.ok) throw new Error(`Enheder: HTTP ${response.status}`);
         const devices = await response.json();
         if (devices.length === 0) {
@@ -183,7 +187,7 @@
     }
 
     async function loadActiveShifts() {
-        const response = await fetch("/api/shifts/active");
+        const response = await fetch("/api/shifts/active", { headers: operatorHeaders() });
         if (!response.ok) throw new Error(`Vagter: HTTP ${response.status}`);
         const shifts = await response.json();
         if (shifts.length === 0) {
@@ -216,7 +220,7 @@
         try {
             const response = await fetch(`/api/incidents/${encodeURIComponent(button.dataset.ack)}/ack`, {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: { "Content-Type": "application/json", ...operatorHeaders() },
                 body: JSON.stringify({ ackSource: "DASHBOARD" })
             });
             if (!response.ok) throw new Error(`ACK kunne ikke sendes (${response.status})`);
@@ -232,7 +236,10 @@
         emergencyButton.disabled = true;
         emergencyStatus.textContent = "Sender global alarm…";
         try {
-            const response = await fetch("/api/alerts/broadcast", { method: "POST" });
+            const response = await fetch("/api/alerts/broadcast", {
+                method: "POST",
+                headers: operatorHeaders()
+            });
             const result = await response.json();
             if (!response.ok) throw new Error(result.message || `Nødknap fejlede (${response.status}).`);
             emergencyStatus.textContent = `Global alarm sendt ${formatDate(result.createdAt)}.`;

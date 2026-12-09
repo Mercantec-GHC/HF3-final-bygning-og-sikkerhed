@@ -15,6 +15,7 @@
     const pushCheckbox = document.getElementById("enable-push");
 
     let activeIncidentId = null;
+    let checkedInPin = null;
     let hasCheckedIn = false;
     let alarmAudioContext = null;
     let alarmOscillator = null;
@@ -193,6 +194,7 @@
             if (!response.ok) throw new Error(result.message || `Check-in mislykkedes (${response.status}).`);
 
             hasCheckedIn = true;
+            checkedInPin = String(values.get("pin") || "");
             checkInPanel.hidden = true;
             title.textContent = "Du er checket ind";
             message.textContent = `Velkommen, ${result.fullName}`;
@@ -215,7 +217,10 @@
             if (activeIncidentId) {
                 const response = await fetch(`/api/incidents/${encodeURIComponent(activeIncidentId)}/ack`, {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
+                    headers: {
+                        "Content-Type": "application/json",
+                        "X-Worker-Pin": checkedInPin || ""
+                    },
                     body: JSON.stringify({ ackSource: "PHONE_PWA" })
                 });
 
@@ -243,6 +248,13 @@
         checkInStatus.textContent = "";
     });
     loadAvailableBeacons();
+
+    const isIosSafari = /iphone|ipad|ipod/i.test(navigator.userAgent)
+        && /safari/i.test(navigator.userAgent)
+        && !/crios|fxios|edgios/i.test(navigator.userAgent);
+    if (isIosSafari && !window.navigator.standalone) {
+        checkInStatus.textContent = "På iPhone: tryk Del → Føj til hjemmeskærm for hurtig adgang.";
+    }
 
     const pushedAlarm = new URLSearchParams(window.location.search).get("push");
     if (pushedAlarm) {

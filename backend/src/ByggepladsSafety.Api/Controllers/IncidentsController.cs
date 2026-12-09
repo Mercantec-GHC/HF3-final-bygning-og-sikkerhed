@@ -1,6 +1,7 @@
 using ByggepladsSafety.Api.Data;
 using ByggepladsSafety.Api.Hubs;
 using ByggepladsSafety.Api.Models;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
@@ -11,7 +12,7 @@ namespace ByggepladsSafety.Api.Controllers;
 [Route("api/incidents")]
 public sealed class IncidentsController : ControllerBase
 {
-    private static readonly string[] AllowedAckSources = ["PHONE_PWA", "DASHBOARD", "LOCAL_ACK"];
+    private static readonly string[] AllowedAckSources = ["PHONE_PWA", "DASHBOARD", "ARDUINO_BUTTON"];
     private readonly AppDbContext db;
     private readonly IHubContext<SafetyHub> hubContext;
 
@@ -50,6 +51,7 @@ public sealed class IncidentsController : ControllerBase
         return Ok(incidents);
     }
 
+    [Authorize(Policy = "Operator")]
     [HttpGet("security")]
     public async Task<ActionResult<IReadOnlyList<IncidentListItem>>> GetSecurityAudit(
         CancellationToken cancellationToken = default)
@@ -83,6 +85,7 @@ public sealed class IncidentsController : ControllerBase
         return Ok(incidents);
     }
 
+    [Authorize(Policy = "WorkerOrOperator")]
     [HttpPost("{id:guid}/ack")]
     public async Task<ActionResult<IncidentAckResult>> Acknowledge(
         Guid id,
@@ -92,7 +95,7 @@ public sealed class IncidentsController : ControllerBase
         var ackSource = request.AckSource?.Trim().ToUpperInvariant();
         if (ackSource is null || !AllowedAckSources.Contains(ackSource, StringComparer.Ordinal))
         {
-            return BadRequest(new { message = "ackSource must be PHONE_PWA, DASHBOARD, or LOCAL_ACK." });
+            return BadRequest(new { message = "ackSource must be PHONE_PWA, DASHBOARD, or ARDUINO_BUTTON." });
         }
 
         var incident = await db.Incidents.SingleOrDefaultAsync(

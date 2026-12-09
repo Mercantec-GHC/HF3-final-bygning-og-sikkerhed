@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Threading.RateLimiting;
+using ByggepladsSafety.Api.Authentication;
 using ByggepladsSafety.Api.Data;
 using ByggepladsSafety.Api.Middleware;
 using ByggepladsSafety.Api.Services;
@@ -8,10 +9,22 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
-var connectionString = builder.Configuration.GetConnectionString("SafetyDb")
-    ?? throw new InvalidOperationException("Connection string 'SafetyDb' is not configured.");
-if (builder.Configuration.GetValue<bool>("Security:RequireHmac")
-    && string.IsNullOrWhiteSpace(builder.Configuration["Security:HmacSharedSecret"]))
+var connectionString = builder.Configuration.GetConnectionString("SafetyDb");
+if (string.IsNullOrWhiteSpace(connectionString))
+{
+    throw new InvalidOperationException(
+        "ConnectionStrings:SafetyDb is not configured. Set it with user secrets, an environment variable, or appsettings.Local.json.");
+}
+
+var requireHmac = builder.Configuration.GetValue<bool?>("Security:RequireHmac")
+    ?? !builder.Environment.IsDevelopment();
+var operatorApiKey = builder.Configuration["Security:OperatorApiKey"];
+if (!builder.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(operatorApiKey))
+{
+    throw new InvalidOperationException(
+        "Security:OperatorApiKey is not configured for the production environment.");
+}
+if (requireHmac && string.IsNullOrWhiteSpace(builder.Configuration["Security:HmacSharedSecret"]))
 {
     throw new InvalidOperationException(
         "Security:RequireHmac is enabled, but Security:HmacSharedSecret is not configured.");
@@ -53,6 +66,24 @@ builder.Services.AddRateLimiter(options =>
     };
 });
 
+builder.Services.AddAuthentication("OperatorKey")
+    .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, OperatorKeyAuthenticationHandler>(
+        "OperatorKey",
+        _ => { });
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("Operator", policy =>
+    {
+        policy.AddAuthenticationSchemes("OperatorKey");
+        policy.RequireRole("Operator");
+    });
+    options.AddPolicy("WorkerOrOperator", policy =>
+    {
+        policy.AddAuthenticationSchemes("OperatorKey");
+        policy.RequireRole("Operator", "Worker");
+    });
+});
+
 builder.Services.AddControllers();
 builder.Services.AddSignalR();
 builder.Services.AddEndpointsApiExplorer();
@@ -70,6 +101,8 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseMiddleware<HmacAuthenticationMiddleware>();
 app.UseRateLimiter();
+app.UseAuthentication();
+app.UseAuthorization();
 app.MapControllers();
 app.MapHub<ByggepladsSafety.Api.Hubs.SafetyHub>("/hubs/safety");
 

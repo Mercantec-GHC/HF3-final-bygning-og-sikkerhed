@@ -110,7 +110,7 @@ namespace ByggepladsSafety.Api.Controllers
                     incident.Status = "ACKNOWLEDGED";
                     incident.AcknowledgedAt = now;
                     incident.ReactionTimeSeconds = Math.Max(0, (int)(now - incident.CreatedAt).TotalSeconds);
-                    incident.AckSource = "LOCAL_ACK";
+                    incident.AckSource = "ARDUINO_BUTTON";
                 }
 
                 var deviceState = await db.DeviceStates.SingleOrDefaultAsync(
@@ -127,7 +127,7 @@ namespace ByggepladsSafety.Api.Controllers
                 await db.SaveChangesAsync(cancellationToken);
                 await hubContext.Clients.Group(SafetyHub.SafetyGroup).SendAsync(
                     "ClearAlarm",
-                    new AlarmClearedNotification(incident?.Id, "LOCAL_ACK", now),
+                    new AlarmClearedNotification(incident?.Id, "ARDUINO_BUTTON", now),
                     cancellationToken);
             }
             else if (string.Equals(response.EventType, "HEARTBEAT", StringComparison.OrdinalIgnoreCase))

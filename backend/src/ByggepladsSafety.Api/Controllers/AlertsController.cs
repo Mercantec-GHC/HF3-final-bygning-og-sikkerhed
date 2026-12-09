@@ -2,6 +2,7 @@ using ByggepladsSafety.Api.Data;
 using ByggepladsSafety.Api.Hubs;
 using ByggepladsSafety.Api.Models;
 using ByggepladsSafety.Api.Services;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 
@@ -26,6 +27,7 @@ public sealed class AlertsController : ControllerBase
         this.webPushNotificationService = webPushNotificationService;
     }
 
+    [Authorize(Policy = "Operator")]
     [HttpPost("broadcast")]
     public async Task<ActionResult<GlobalEmergencyResponse>> BroadcastEmergency(
         CancellationToken cancellationToken)

@@ -23,11 +23,13 @@ public sealed class HmacAuthenticationMiddleware
     public HmacAuthenticationMiddleware(
         RequestDelegate next,
         IConfiguration configuration,
+        IHostEnvironment environment,
         ILogger<HmacAuthenticationMiddleware> logger)
     {
         this.next = next;
         this.logger = logger;
-        requireHmac = configuration.GetValue<bool>("Security:RequireHmac");
+        requireHmac = configuration.GetValue<bool?>("Security:RequireHmac")
+            ?? !environment.IsDevelopment();
 
         var secret = configuration["Security:HmacSharedSecret"];
         if (requireHmac && string.IsNullOrWhiteSpace(secret))

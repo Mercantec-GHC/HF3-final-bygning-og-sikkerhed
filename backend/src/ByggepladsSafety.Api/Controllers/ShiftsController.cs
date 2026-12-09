@@ -120,7 +120,7 @@ public sealed class ShiftsController : ControllerBase
 
         if (!Uri.TryCreate(subscription.Endpoint, UriKind.Absolute, out var endpoint)
             || endpoint.Scheme != Uri.UriSchemeHttps
-            || string.IsNullOrWhiteSpace(endpoint.Host)
+            || !IsAllowedPushEndpoint(endpoint)
             || string.IsNullOrWhiteSpace(subscription.Keys?.P256Dh)
             || string.IsNullOrWhiteSpace(subscription.Keys.Auth)
             || !IsBase64Url(subscription.Keys.P256Dh, 65)
@@ -130,6 +130,17 @@ public sealed class ShiftsController : ControllerBase
         }
 
         return JsonSerializer.Serialize(subscription, SubscriptionJsonOptions);
+    }
+
+    private static bool IsAllowedPushEndpoint(Uri endpoint)
+    {
+        var host = endpoint.Host.ToLowerInvariant();
+        return host.EndsWith(".googleapis.com", StringComparison.Ordinal)
+            || host.Equals("fcm.googleapis.com", StringComparison.Ordinal)
+            || host.Equals("updates.push.services.mozilla.com", StringComparison.Ordinal)
+            || host.Equals("push.services.mozilla.com", StringComparison.Ordinal)
+            || host.EndsWith(".notify.windows.com", StringComparison.Ordinal)
+            || host.Equals("web.push.apple.com", StringComparison.Ordinal);
     }
 
     private static bool IsBase64Url(string value, int expectedByteLength)
