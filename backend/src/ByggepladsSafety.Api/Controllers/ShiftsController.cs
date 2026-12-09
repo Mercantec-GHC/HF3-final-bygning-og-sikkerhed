@@ -4,6 +4,7 @@ using ByggepladsSafety.Api.Data;
 using ByggepladsSafety.Api.Models;
 using ByggepladsSafety.Api.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace ByggepladsSafety.Api.Controllers;
@@ -36,6 +37,7 @@ public sealed class ShiftsController : ControllerBase
     }
 
     [HttpPost("checkin")]
+    [EnableRateLimiting("CheckIn")]
     public async Task<ActionResult<CheckInResponse>> CheckIn(
         [FromBody] CheckInRequest request,
         CancellationToken cancellationToken)

@@ -1,19 +1,57 @@
+using System.Globalization;
+using System.Threading.RateLimiting;
 using ByggepladsSafety.Api.Data;
+using ByggepladsSafety.Api.Middleware;
 using ByggepladsSafety.Api.Services;
 using Lib.Net.Http.WebPush;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 var connectionString = builder.Configuration.GetConnectionString("SafetyDb")
     ?? throw new InvalidOperationException("Connection string 'SafetyDb' is not configured.");
+if (builder.Configuration.GetValue<bool>("Security:RequireHmac")
+    && string.IsNullOrWhiteSpace(builder.Configuration["Security:HmacSharedSecret"]))
+{
+    throw new InvalidOperationException(
+        "Security:RequireHmac is enabled, but Security:HmacSharedSecret is not configured.");
+}
 
-builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseNpgsql(builder.Configuration.GetConnectionString("SafetyDb")));
+builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connectionString));
 builder.Services.Configure<WebPushOptions>(builder.Configuration.GetSection(WebPushOptions.SectionName));
 builder.Services.AddSingleton<PushServiceClient>();
 builder.Services.AddScoped<WebPushNotificationService>();
 builder.Services.AddSingleton<TotpPinService>();
 builder.Services.AddHostedService<HeartbeatMonitorService>();
+builder.Services.Configure<DmiWindMonitorOptions>(builder.Configuration.GetSection(DmiWindMonitorOptions.SectionName));
+builder.Services.AddHttpClient("DmiWind");
+builder.Services.AddHostedService<DmiWindMonitorService>();
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("CheckIn", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 5,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+        {
+            context.HttpContext.Response.Headers["Retry-After"] =
+                Math.Ceiling(retryAfter.TotalSeconds).ToString(CultureInfo.InvariantCulture);
+        }
+
+        await context.HttpContext.Response.WriteAsJsonAsync(
+            new { message = "Too many check-in attempts. Try again later." },
+            cancellationToken);
+    };
+});
 
 builder.Services.AddControllers();
 builder.Services.AddSignalR();
@@ -30,6 +68,8 @@ if (app.Environment.IsDevelopment())
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
+app.UseMiddleware<HmacAuthenticationMiddleware>();
+app.UseRateLimiter();
 app.MapControllers();
 app.MapHub<ByggepladsSafety.Api.Hubs.SafetyHub>("/hubs/safety");
 

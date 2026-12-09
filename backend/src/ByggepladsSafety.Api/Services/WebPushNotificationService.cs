@@ -57,12 +57,15 @@ public sealed class WebPushNotificationService
         {
             Subject = options.Subject
         };
+        var body = alarm.EventType.Equals("STRONG_WIND", StringComparison.OrdinalIgnoreCase)
+            ? "Advarsel: stærk vind over 15 m/s. Følg byggepladsens sikkerhedsinstrukser."
+            : "Fare registreret. Forlad farezonen.";
         var payload = JsonSerializer.Serialize(new AlarmPushPayload(
             alarm.IncidentId,
             alarm.EventType,
             alarm.DeviceId,
             alarm.BleUuid,
-            "Fare registreret. Forlad farezonen.",
+            body,
             "/"), PayloadJsonOptions);
         var message = new PushMessage(payload)
         {

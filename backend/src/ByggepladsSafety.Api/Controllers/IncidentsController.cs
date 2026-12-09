@@ -50,6 +50,39 @@ public sealed class IncidentsController : ControllerBase
         return Ok(incidents);
     }
 
+    [HttpGet("security")]
+    public async Task<ActionResult<IReadOnlyList<IncidentListItem>>> GetSecurityAudit(
+        CancellationToken cancellationToken = default)
+    {
+        var securityEventTypes = new[]
+        {
+            "SECURITY_SPOOF",
+            "SECURITY_TAMPER",
+            "SECURITY_HMAC_REJECTED",
+            "STRONG_WIND",
+            "HIGH_TEMP",
+            "EMERGENCY"
+        };
+
+        var incidents = await db.Incidents.AsNoTracking()
+            .Where(incident => securityEventTypes.Contains(incident.EventType))
+            .OrderByDescending(incident => incident.CreatedAt)
+            .Take(100)
+            .Select(incident => new IncidentListItem(
+                incident.Id,
+                incident.EventType,
+                incident.DeviceId,
+                incident.BleUuid,
+                incident.Status,
+                incident.CreatedAt,
+                incident.AcknowledgedAt,
+                incident.ReactionTimeSeconds,
+                incident.AckSource))
+            .ToListAsync(cancellationToken);
+
+        return Ok(incidents);
+    }
+
     [HttpPost("{id:guid}/ack")]
     public async Task<ActionResult<IncidentAckResult>> Acknowledge(
         Guid id,
