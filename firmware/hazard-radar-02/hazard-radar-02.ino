@@ -42,30 +42,6 @@ int rssiCount = 0;
 int lastAvgRssi = -100;
 const char* activeBeaconUuid = WORKER_BEACON_UUID;
 
-// Check if a scanned BLE device advertises either of our two worker beacon UUIDs or iOS Local Name "WorkerTag"
-const char* matchWorkerBeacon(BLEDevice& dev) {
-  if (dev.hasLocalName()) {
-    String name = dev.localName();
-    if (name.equalsIgnoreCase("WorkerTag")) {
-      return WORKER_BEACON_UUID;
-    }
-  }
-  if (!dev.hasAdvertisedServiceUuid()) {
-    return nullptr;
-  }
-  int count = dev.advertisedServiceUuidCount();
-  for (int i = 0; i < count; i++) {
-    String uuid = dev.advertisedServiceUuid(i);
-    if (uuid.equalsIgnoreCase(WORKER_BEACON_UUID)) {
-      return WORKER_BEACON_UUID;
-    }
-    if (uuid.equalsIgnoreCase(WORKER_BEACON_UUID_2)) {
-      return WORKER_BEACON_UUID_2;
-    }
-  }
-  return nullptr;
-}
-
 // Clear old RSSI history after an alarm is acknowledged
 void resetRssiFilter() {
   rssiIndex = 0;
@@ -463,7 +439,7 @@ void setup() {
     while (true) {} // Stop here if BLE hardware failed
   }
 
-  BLE.scan(true);
+  BLE.scanForUuid(WORKER_BEACON_UUID); // Hardware-level UUID filter: no String parsing, no RAM pressure
   Serial.println("BLE scanner started. Listening for worker helmet tags...");
 
   // 2. Connect to Wi-Fi afterwards (if Wi-Fi fails, BLE Fail-Safe still works)
@@ -564,11 +540,9 @@ void loop() {
     inAckCooldown = false;
   }
 
-  // 6. Read incoming BLE packet from either of our two worker helmet beacons
+  // 6. Read incoming BLE packet from the worker's helmet beacon (already filtered by UUID)
   BLEDevice peripheral = BLE.available();
-  const char* matchedUuid = peripheral ? matchWorkerBeacon(peripheral) : nullptr;
-  if (matchedUuid != nullptr) {
-    activeBeaconUuid = matchedUuid;
+  if (peripheral) {
     lastTagSeenTime = now;
     int rawRssi = peripheral.rssi();
     int avgRssi = updateRssiAverage(rawRssi);
