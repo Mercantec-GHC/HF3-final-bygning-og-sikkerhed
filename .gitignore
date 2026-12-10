@@ -29,10 +29,12 @@ Thumbs.db
 .env
 *.pem
 *.key
-
-# Docker volumes
-postgres-data/
 /backend/.env
 /backend/src/ByggepladsSafety.Api/appsettings.json
 /backend/src/ByggepladsSafety.Api/appsettings.Local.json
 
+# Docker volumes
+postgres-data/
+
+# Personal study guides (local only)
+docs/*-guide.md

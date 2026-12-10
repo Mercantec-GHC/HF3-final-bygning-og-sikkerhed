@@ -2,8 +2,10 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
+using ByggepladsSafety.Api.Data;
 using ByggepladsSafety.Api.Services;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
 namespace ByggepladsSafety.Api.Authentication;
@@ -25,7 +27,7 @@ public sealed class OperatorKeyAuthenticationHandler : AuthenticationHandler<Aut
         this.totpPinService = totpPinService;
     }
 
-    protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+    protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         if (Request.Headers.TryGetValue("X-Operator-Key", out var operatorKeys))
         {
@@ -36,20 +38,39 @@ public sealed class OperatorKeyAuthenticationHandler : AuthenticationHandler<Aut
                     Encoding.UTF8.GetBytes(operatorKeys[0]!),
                     Encoding.UTF8.GetBytes(expected)))
             {
-                return Task.FromResult(AuthenticateResult.Success(CreateTicket("Operator")));
+                return AuthenticateResult.Success(CreateTicket("Operator"));
             }
         }
 
         if (Request.Path.StartsWithSegments("/api/incidents")
-            && Request.Method.Equals(HttpMethods.Post, StringComparison.OrdinalIgnoreCase)
-            && Request.Headers.TryGetValue("X-Worker-Pin", out var workerPins)
-            && workerPins.Count == 1
-            && totpPinService.IsValid(workerPins[0]!, DateTimeOffset.UtcNow))
+            && Request.Method.Equals(HttpMethods.Post, StringComparison.OrdinalIgnoreCase))
         {
-            return Task.FromResult(AuthenticateResult.Success(CreateTicket("Worker")));
+            if (Request.Headers.TryGetValue("X-Worker-Pin", out var workerPins)
+                && workerPins.Count == 1
+                && !string.IsNullOrWhiteSpace(workerPins[0])
+                && totpPinService.IsValid(workerPins[0]!, DateTimeOffset.UtcNow))
+            {
+                return AuthenticateResult.Success(CreateTicket("Worker"));
+            }
+
+            if (Request.Headers.TryGetValue("X-Shift-Id", out var shiftIds)
+                && shiftIds.Count == 1
+                && Guid.TryParse(shiftIds[0], out var shiftId))
+            {
+                var db = Context.RequestServices.GetRequiredService<AppDbContext>();
+                var hasActiveShift = await db.Shifts
+                    .AsNoTracking()
+                    .AnyAsync(
+                        shift => shift.Id == shiftId && shift.CheckOutTime == null,
+                        Context.RequestAborted);
+                if (hasActiveShift)
+                {
+                    return AuthenticateResult.Success(CreateTicket("Worker"));
+                }
+            }
         }
 
-        return Task.FromResult(AuthenticateResult.Fail("Operator or worker authorization is required."));
+        return AuthenticateResult.Fail("Operator or worker authorization is required.");
     }
 
     private AuthenticationTicket CreateTicket(string role)
