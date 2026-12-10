@@ -40,6 +40,22 @@ int rssiSamples[RSSI_WINDOW_SIZE];
 int rssiIndex = 0;
 int rssiCount = 0;
 int lastAvgRssi = -100;
+const char* activeBeaconUuid = WORKER_BEACON_UUID;
+
+// Check if a scanned BLE device advertises either of our two worker beacon UUIDs
+const char* matchWorkerBeacon(BLEDevice& dev) {
+  int count = dev.advertisedServiceUuidCount();
+  for (int i = 0; i < count; i++) {
+    String uuid = dev.advertisedServiceUuid(i);
+    if (uuid.equalsIgnoreCase(WORKER_BEACON_UUID)) {
+      return WORKER_BEACON_UUID;
+    }
+    if (uuid.equalsIgnoreCase(WORKER_BEACON_UUID_2)) {
+      return WORKER_BEACON_UUID_2;
+    }
+  }
+  return nullptr;
+}
 
 // Clear old RSSI history after an alarm is acknowledged
 void resetRssiFilter() {
@@ -430,8 +446,8 @@ void setup() {
     while (true) {} // Stop here if BLE hardware failed
   }
 
-  BLE.scanForUuid(WORKER_BEACON_UUID);
-  Serial.println("BLE scanner started. Listening for worker helmet tag...");
+  BLE.scan(true);
+  Serial.println("BLE scanner started. Listening for worker helmet tags...");
 
   // 2. Connect to Wi-Fi afterwards (if Wi-Fi fails, BLE Fail-Safe still works)
   connectWiFiOnce();
@@ -462,7 +478,7 @@ void loop() {
     lastAckTime = now;
     Serial.println("LOCAL_ACK! Alarm cleared via Touch0.");
     if (!wasManualTest) {
-      sendTelemetryEvent(EVENT_LOCAL_ACK, WORKER_BEACON_UUID, lastAvgRssi);
+      sendTelemetryEvent(EVENT_LOCAL_ACK, activeBeaconUuid, lastAvgRssi);
     }
     resetRssiFilter();
   } else if (currentState != ALARM_ACTIVE && carrier.Buttons.onTouchDown(TOUCH1)) {
@@ -531,9 +547,11 @@ void loop() {
     inAckCooldown = false;
   }
 
-  // 6. Read incoming BLE packet from the worker's helmet beacon
+  // 6. Read incoming BLE packet from either of our two worker helmet beacons
   BLEDevice peripheral = BLE.available();
-  if (peripheral) {
+  const char* matchedUuid = peripheral ? matchWorkerBeacon(peripheral) : nullptr;
+  if (matchedUuid != nullptr) {
+    activeBeaconUuid = matchedUuid;
     lastTagSeenTime = now;
     int rawRssi = peripheral.rssi();
     int avgRssi = updateRssiAverage(rawRssi);
@@ -570,7 +588,7 @@ void loop() {
       setAlarmHardware(true);
       drawRadarStatusScreen();
       Serial.println("ALARM_ACTIVE! Siren and red LEDs triggered!");
-      sendTelemetryEvent(EVENT_CRANE_RADAR, WORKER_BEACON_UUID, lastAvgRssi);
+      sendTelemetryEvent(EVENT_CRANE_RADAR, activeBeaconUuid, lastAvgRssi);
     }
   }
 }
