@@ -29,6 +29,7 @@ public sealed class ActiveShiftsController : ControllerBase
                 shift.Id,
                 shift.Worker.FullName,
                 shift.Worker.BleBeaconUuid,
+                shift.BeaconId ?? shift.Worker.BeaconId ?? shift.Worker.BleBeaconUuid,
                 shift.CheckInTime,
                 true))
             .ToListAsync(cancellationToken);
@@ -41,5 +42,6 @@ public sealed record ActiveShiftResponse(
     Guid ShiftId,
     string FullName,
     string BleBeaconUuid,
+    string? BeaconId,
     DateTimeOffset CheckInTime,
     bool IsActive);

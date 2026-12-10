@@ -43,14 +43,15 @@
                     <label for="gate-pin">4-cifret PIN fra porten
                         <input id="gate-pin" name="pin" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{4}" maxlength="4" required>
                     </label>
-                    <label for="beacon-uuid">BLE-tag UUID
-                        <input id="beacon-uuid" name="bleBeaconUuid" list="available-beacons" placeholder="Vælg eller indtast tag-UUID" required>
+                    <label for="beacon-uuid">BLE Beacon ID (nRF Connect)
+                        <input id="beacon-uuid" name="beaconId" list="available-beacons" maxlength="100" placeholder="F.eks. WORKER-01 (valgfri hvis kendt profil)">
                         <datalist id="available-beacons"></datalist>
                     </label>
                     <label class="checkbox">
                         <input id="enable-push" type="checkbox" checked>
                         Aktivér pushalarmer på denne enhed
                     </label>
+                    <p id="push-status" class="form-status" role="status" aria-live="polite"></p>
                     <button id="check-in-button" type="submit">Check ind</button>
                     <p id="check-in-status" class="form-status" role="status" aria-live="polite"></p>
                 </form>
@@ -60,6 +61,7 @@
             <p id="status-message">Ingen aktive alarmer</p>
             <p id="alarm-details" class="details"></p>
             <button id="acknowledge-button" type="button" hidden>Forstået</button>
+            <button id="checkout-button" type="button" style="background: rgba(255,255,255,0.18); color: #fff; margin-top: 1rem;" hidden>Afslut vagt</button>
             <p id="connection-status" class="connection">Forbinder…</p>
         </section>
     </main>

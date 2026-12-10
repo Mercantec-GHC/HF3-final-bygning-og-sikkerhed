@@ -7,8 +7,8 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env or the shell}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env or the shell}
       POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env or the shell}
-    ports:
-      - "5432:5432"
+    expose:
+      - "5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -17,6 +17,34 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: byggeplads-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${API_PORT:-8080}:8080"
+    expose:
+      - "8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__SafetyDb: ${ConnectionStrings__SafetyDb:-Host=postgres;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}}
+      Security__RequireHmac: ${Security__RequireHmac:-true}
+      Security__HmacSharedSecret: ${Security__HmacSharedSecret:?Set Security__HmacSharedSecret in .env}
+      Security__OperatorApiKey: ${Security__OperatorApiKey:?Set Security__OperatorApiKey in .env}
+      Security__TotpSeed: ${Security__TotpSeed:-20261117}
+      WebPush__Subject: ${WebPush__Subject:-mailto:safety@byggeplads.dk}
+      WebPush__PublicKey: ${WebPush__PublicKey:-}
+      WebPush__PrivateKey: ${WebPush__PrivateKey:-}
+      DmiWind__Enabled: ${DmiWind__Enabled:-false}
+      DmiWind__StationId: ${DmiWind__StationId:-}
+      DmiWind__ApiKey: ${DmiWind__ApiKey:-}
 
 volumes:
   postgres-data:

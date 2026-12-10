@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using ByggepladsSafety.Api.Data;
 using ByggepladsSafety.Api.Hubs;
+using ByggepladsSafety.Api.Models;
 using Lib.Net.Http.WebPush;
 using Lib.Net.Http.WebPush.Authentication;
 using Microsoft.EntityFrameworkCore;
@@ -34,6 +35,33 @@ public sealed class WebPushNotificationService
 
     public async Task SendAlarmAsync(AlarmNotification alarm, CancellationToken cancellationToken)
     {
+        var workers = await db.Workers
+            .Where(worker => worker.PushSubscriptionJson != null
+                && worker.Shifts.Any(shift => shift.CheckOutTime == null))
+            .ToListAsync(cancellationToken);
+
+        await DeliverPushToWorkersAsync(workers, alarm, cancellationToken);
+    }
+
+    public async Task SendAlarmToWorkerAsync(
+        Guid workerId,
+        AlarmNotification alarm,
+        CancellationToken cancellationToken)
+    {
+        var workers = await db.Workers
+            .Where(worker => worker.Id == workerId
+                && worker.PushSubscriptionJson != null
+                && worker.Shifts.Any(shift => shift.CheckOutTime == null))
+            .ToListAsync(cancellationToken);
+
+        await DeliverPushToWorkersAsync(workers, alarm, cancellationToken);
+    }
+
+    private async Task DeliverPushToWorkersAsync(
+        IReadOnlyList<Worker> workers,
+        AlarmNotification alarm,
+        CancellationToken cancellationToken)
+    {
         if (string.IsNullOrWhiteSpace(options.PublicKey)
             || string.IsNullOrWhiteSpace(options.PrivateKey)
             || string.IsNullOrWhiteSpace(options.Subject))
@@ -42,14 +70,9 @@ public sealed class WebPushNotificationService
             return;
         }
 
-        var workers = await db.Workers
-            .Where(worker => worker.PushSubscriptionJson != null
-                && worker.Shifts.Any(shift => shift.CheckOutTime == null))
-            .ToListAsync(cancellationToken);
-
         if (workers.Count == 0)
         {
-            logger.LogInformation("No active worker has a Web Push subscription for incident {IncidentId}.", alarm.IncidentId);
+            logger.LogInformation("No matching active worker has a Web Push subscription for incident {IncidentId}.", alarm.IncidentId);
             return;
         }
 
@@ -59,12 +82,16 @@ public sealed class WebPushNotificationService
         };
         var body = alarm.EventType.Equals("STRONG_WIND", StringComparison.OrdinalIgnoreCase)
             ? "Advarsel: stærk vind over 15 m/s. Følg byggepladsens sikkerhedsinstrukser."
-            : "Fare registreret. Forlad farezonen.";
+            : string.IsNullOrWhiteSpace(alarm.WorkerName)
+                ? "Fare registreret. Forlad farezonen."
+                : $"{alarm.WorkerName}: Fare registreret i zone ({alarm.BeaconId ?? alarm.DeviceId}). Forlad farezonen.";
         var payload = JsonSerializer.Serialize(new AlarmPushPayload(
             alarm.IncidentId,
             alarm.EventType,
             alarm.DeviceId,
             alarm.BleUuid,
+            alarm.BeaconId,
+            alarm.WorkerName,
             body,
             "/"), PayloadJsonOptions);
         var message = new PushMessage(payload)
@@ -163,6 +190,8 @@ public sealed class WebPushNotificationService
         string EventType,
         string DeviceId,
         string? BleUuid,
+        string? BeaconId,
+        string? WorkerName,
         string Body,
         string Url);
 }

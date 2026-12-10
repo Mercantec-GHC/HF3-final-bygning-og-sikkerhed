@@ -31,6 +31,10 @@
         .empty { color: #53606b; padding: 2rem; text-align: center; }
         .error { color: #a21924; }
         .emergency-status { color: #a21924; font-weight: 700; min-height: 1.2rem; }
+        .live-breach-banner { background: #fff1f2; border: 2px solid #b51f2a; border-radius: .75rem; color: #7f1d1d; padding: 1rem 1.25rem; }
+        .live-breach-banner h2 { color: #991b1b; margin-bottom: .5rem; }
+        .live-breach-item { display: flex; flex-wrap: wrap; gap: 1rem; justify-content: space-between; padding: .45rem 0; border-top: 1px solid #fecdd3; }
+        .live-breach-item:first-child { border-top: 0; }
     </style>
 </head>
 <body>
@@ -47,6 +51,12 @@
         </div>
     </header>
     <p id="emergency-status" class="emergency-status" role="status" aria-live="polite"></p>
+    <section id="live-breach-section" class="dashboard-section" aria-labelledby="live-breach-title" hidden>
+        <div class="live-breach-banner">
+            <h2 id="live-breach-title">AKTIV FAREZONE-ALARM (LIVE)</h2>
+            <div id="live-breach-list"></div>
+        </div>
+    </section>
     <section class="dashboard-section" aria-labelledby="devices-title">
         <div class="section-heading"><h2 id="devices-title">Enhedsstatus</h2></div>
         <div class="table-container">
@@ -60,7 +70,7 @@
         <div class="section-heading"><h2 id="shifts-title">Aktive vagter</h2></div>
         <div class="table-container">
             <table>
-                <thead><tr><th>Medarbejder</th><th>BLE-tag</th><th>Check ind</th><th>Status</th></tr></thead>
+                <thead><tr><th>Medarbejder</th><th>Beacon ID</th><th>Check ind</th><th>Status</th></tr></thead>
                 <tbody id="shift-rows"><tr><td class="empty" colspan="4">Indlæser vagter…</td></tr></tbody>
             </table>
         </div>
@@ -89,15 +99,18 @@
         <table>
             <thead>
             <tr>
-                <th>Tidspunkt</th>
+                <th>Starttid</th>
+                <th>Sluttid</th>
+                <th>Medarbejder</th>
+                <th>Beacon ID</th>
                 <th>Type</th>
                 <th>Enhed</th>
                 <th>Status</th>
-                <th>Reaktion</th>
+                <th>Varighed</th>
                 <th>Handling</th>
             </tr>
             </thead>
-            <tbody id="incident-rows"><tr><td class="empty" colspan="6">Indlæser alarmer…</td></tr></tbody>
+            <tbody id="incident-rows"><tr><td class="empty" colspan="9">Indlæser alarmer…</td></tr></tbody>
         </table>
         </div>
     </section>
@@ -109,12 +122,15 @@
     const securityAuditRows = document.getElementById("security-audit-rows");
     const deviceRows = document.getElementById("device-rows");
     const shiftRows = document.getElementById("shift-rows");
+    const liveBreachSection = document.getElementById("live-breach-section");
+    const liveBreachList = document.getElementById("live-breach-list");
     const status = document.getElementById("connection-status");
     const emergencyStatus = document.getElementById("emergency-status");
     const refresh = document.getElementById("refresh-button");
     const keyButton = document.getElementById("key-button");
     const emergencyButton = document.getElementById("emergency-button");
     const incidents = new Map();
+    const liveBreaches = new Map();
     let operatorKey = sessionStorage.getItem("operatorApiKey")
         || window.prompt("Indtast operator-nøgle:")
         || "";
@@ -133,21 +149,42 @@
     const formatDate = value => value ? new Date(value).toLocaleString("da-DK") : "–";
     const escapeHtml = value => String(value ?? "").replace(/[&<>'"]/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[character]));
 
+    function renderLiveBreaches() {
+        const active = [...liveBreaches.values()];
+        liveBreachSection.hidden = active.length === 0;
+        if (active.length === 0) {
+            liveBreachList.innerHTML = "";
+            return;
+        }
+        liveBreachList.innerHTML = active.map(item => `
+            <div class="live-breach-item">
+                <span><strong>${escapeHtml(item.workerName || "Unknown / Unregistered")}</strong> · Beacon: <code>${escapeHtml(item.beaconId || item.bleUuid || "–")}</code> · Enhed: ${escapeHtml(item.deviceId)} (${escapeHtml(item.rssi ?? "–")} dBm)</span>
+                <span class="alarm">${escapeHtml(item.status || "ACTIVE")} · Start: ${escapeHtml(formatDate(item.createdAt))}</span>
+            </div>
+        `).join("");
+    }
+
     function renderIncidents() {
-        const values = [...incidents.values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        const values = [...incidents.values()].sort((a, b) => new Date(b.startedAt || b.createdAt) - new Date(a.startedAt || a.createdAt));
         if (values.length === 0) {
-            incidentRows.innerHTML = '<tr><td class="empty" colspan="6">Ingen registrerede alarmer</td></tr>';
+            incidentRows.innerHTML = '<tr><td class="empty" colspan="9">Ingen registrerede alarmer</td></tr>';
             return;
         }
         incidentRows.innerHTML = values.map(incident => {
-            const acknowledged = incident.status === "ACKNOWLEDGED";
+            const done = incident.status === "ACKNOWLEDGED" || incident.status === "RESOLVED";
+            const duration = incident.durationSeconds ?? incident.reactionTimeSeconds;
+            const started = incident.startedAt || incident.createdAt;
+            const ended = incident.endedAt || incident.acknowledgedAt;
             return `<tr>
-                <td>${escapeHtml(formatDate(incident.createdAt))}</td>
+                <td>${escapeHtml(formatDate(started))}</td>
+                <td>${escapeHtml(formatDate(ended))}</td>
+                <td>${escapeHtml(incident.workerName || "–")}</td>
+                <td>${escapeHtml(incident.beaconId || incident.bleUuid || "–")}</td>
                 <td>${escapeHtml(incident.eventType)}</td>
                 <td>${escapeHtml(incident.deviceId)}</td>
-                <td class="${acknowledged ? "acknowledged" : "alarm"}">${escapeHtml(incident.status)}</td>
-                <td>${incident.reactionTimeSeconds == null ? "–" : `${escapeHtml(incident.reactionTimeSeconds)} s`}</td>
-                <td>${acknowledged ? escapeHtml(incident.ackSource || "Kvitteret") : `<button type="button" data-ack="${escapeHtml(incident.id)}">Forstået</button>`}</td>
+                <td class="${done ? "acknowledged" : "alarm"}">${escapeHtml(incident.status)}</td>
+                <td>${duration == null ? "–" : `${escapeHtml(duration)} s`}</td>
+                <td>${done ? escapeHtml(incident.ackSource || "Afsluttet") : `<button type="button" data-ack="${escapeHtml(incident.id)}">Forstået</button>`}</td>
             </tr>`;
         }).join("");
     }
@@ -208,7 +245,7 @@
         }
         shiftRows.innerHTML = shifts.map(shift => `<tr>
             <td>${escapeHtml(shift.fullName)}</td>
-            <td>${escapeHtml(shift.bleBeaconUuid)}</td>
+            <td>${escapeHtml(shift.beaconId || shift.bleBeaconUuid)}</td>
             <td>${escapeHtml(formatDate(shift.checkInTime))}</td>
             <td class="${shift.isActive ? "online" : "offline"}">${shift.isActive ? "AKTIV" : "AFSLUTTET"}</td>
         </tr>`).join("");
@@ -270,19 +307,42 @@
     if (window.signalR) {
         const connection = new signalR.HubConnectionBuilder().withUrl("/hubs/safety").withAutomaticReconnect().build();
         connection.on("TriggerAlarm", notification => {
-            incidents.set(notification.incidentId, {
-                id: notification.incidentId,
-                eventType: notification.eventType,
-                deviceId: notification.deviceId,
-                status: "DETECTED",
-                createdAt: notification.createdAt,
-                reactionTimeSeconds: null,
-                ackSource: null
-            });
-            renderIncidents();
+            if (notification.eventType === "BREACH_START") {
+                const key = `${notification.deviceId}::${notification.beaconId || notification.bleUuid || notification.incidentId}`;
+                liveBreaches.set(key, notification);
+                renderLiveBreaches();
+            } else {
+                incidents.set(notification.incidentId, {
+                    id: notification.incidentId,
+                    eventType: notification.eventType,
+                    deviceId: notification.deviceId,
+                    beaconId: notification.beaconId || notification.bleUuid,
+                    workerName: notification.workerName,
+                    status: notification.status || "DETECTED",
+                    createdAt: notification.createdAt,
+                    startedAt: notification.createdAt,
+                    endedAt: null,
+                    durationSeconds: null,
+                    reactionTimeSeconds: null,
+                    ackSource: null
+                });
+                renderIncidents();
+            }
             void Promise.all([loadSecurityAudit(), loadDevices(), loadActiveShifts()]);
         });
-        connection.on("ClearAlarm", loadDashboard);
+        connection.on("ClearAlarm", notification => {
+            if (notification?.deviceId && notification?.beaconId) {
+                liveBreaches.delete(`${notification.deviceId}::${notification.beaconId}`);
+            } else if (notification?.deviceId) {
+                for (const key of liveBreaches.keys()) {
+                    if (key.startsWith(`${notification.deviceId}::`)) liveBreaches.delete(key);
+                }
+            } else {
+                liveBreaches.clear();
+            }
+            renderLiveBreaches();
+            void loadDashboard();
+        });
         connection.on("DeviceStateChanged", loadDevices);
         connection.onreconnected(() => connection.invoke("JoinSafetyChannel"));
         connection.start().then(() => connection.invoke("JoinSafetyChannel")).catch(() => { status.textContent = "SignalR ikke forbundet"; });

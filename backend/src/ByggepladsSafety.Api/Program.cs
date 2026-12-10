@@ -5,8 +5,10 @@ using ByggepladsSafety.Api.Data;
 using ByggepladsSafety.Api.Middleware;
 using ByggepladsSafety.Api.Services;
 using Lib.Net.Http.WebPush;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
 var connectionString = builder.Configuration.GetConnectionString("SafetyDb");
@@ -31,8 +33,15 @@ if (requireHmac && string.IsNullOrWhiteSpace(builder.Configuration["Security:Hma
 }
 
 builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connectionString));
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownNetworks.Clear();
+    options.KnownProxies.Clear();
+});
 builder.Services.Configure<WebPushOptions>(builder.Configuration.GetSection(WebPushOptions.SectionName));
 builder.Services.AddSingleton<PushServiceClient>();
+builder.Services.AddSingleton<ActiveBreachTracker>();
 builder.Services.AddScoped<WebPushNotificationService>();
 builder.Services.AddSingleton<TotpPinService>();
 builder.Services.AddHostedService<HeartbeatMonitorService>();
@@ -91,6 +100,10 @@ builder.Services.AddSwaggerGen();
 
 var app = builder.Build();
 
+await ApplyDatabaseMigrationsAsync(app);
+
+app.UseForwardedHeaders();
+
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
@@ -103,9 +116,34 @@ app.UseMiddleware<HmacAuthenticationMiddleware>();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
+app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapControllers();
 app.MapHub<ByggepladsSafety.Api.Hubs.SafetyHub>("/hubs/safety");
 
 app.Run();
+
+static async Task ApplyDatabaseMigrationsAsync(WebApplication app)
+{
+    const int maxAttempts = 5;
+    for (var attempt = 1; attempt <= maxAttempts; attempt++)
+    {
+        try
+        {
+            await using var scope = app.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Database.MigrateAsync();
+            return;
+        }
+        catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException && attempt < maxAttempts)
+        {
+            app.Logger.LogWarning(
+                ex,
+                "Database migration attempt {Attempt}/{MaxAttempts} failed; retrying in 2s...",
+                attempt,
+                maxAttempts);
+            await Task.Delay(TimeSpan.FromSeconds(2));
+        }
+    }
+}
 
 public partial class Program { }

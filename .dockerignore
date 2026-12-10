@@ -1,0 +1,11 @@
+.git
+.gitignore
+.env
+.vscode
+build
+docs
+firmware
+frontend
+**/bin
+**/obj
+*.md

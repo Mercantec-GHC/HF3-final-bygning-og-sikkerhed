@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using ByggepladsSafety.Api.Data;
 using ByggepladsSafety.Api.Models;
@@ -15,15 +15,18 @@ namespace ByggepladsSafety.Api.Controllers
         private readonly IHubContext<SafetyHub> hubContext;
         private readonly AppDbContext db;
         private readonly WebPushNotificationService webPushNotificationService;
+        private readonly ActiveBreachTracker breachTracker;
 
         public TelemetryController(
             IHubContext<SafetyHub> hubContext,
             AppDbContext db,
-            WebPushNotificationService webPushNotificationService)
+            WebPushNotificationService webPushNotificationService,
+            ActiveBreachTracker breachTracker)
         {
             this.hubContext = hubContext;
             this.db = db;
             this.webPushNotificationService = webPushNotificationService;
+            this.breachTracker = breachTracker;
         }
 
         [HttpPost("event")]
@@ -38,6 +41,16 @@ namespace ByggepladsSafety.Api.Controllers
             if (string.IsNullOrWhiteSpace(response.DeviceId))
             {
                 return BadRequest(new { message = "X-Device-Id header is required." });
+            }
+
+            if (string.Equals(response.EventType, "BREACH_START", StringComparison.OrdinalIgnoreCase))
+            {
+                return await HandleBreachStartAsync(response, cancellationToken);
+            }
+
+            if (string.Equals(response.EventType, "BREACH_END", StringComparison.OrdinalIgnoreCase))
+            {
+                return await HandleBreachEndAsync(response, cancellationToken);
             }
 
             Guid? activeWorkerId = null;
@@ -71,22 +84,19 @@ namespace ByggepladsSafety.Api.Controllers
                         db.Incidents.Add(spoofIncident);
                     }
 
-                    var deviceState = await db.DeviceStates.SingleOrDefaultAsync(
-                        state => state.DeviceId == response.DeviceId,
+                    await UpsertDeviceStateAsync(
+                        response.DeviceId,
+                        deviceState =>
+                        {
+                            deviceState.AlarmActive = true;
+                            deviceState.PendingCommand = "NONE";
+                            deviceState.ZoneState = string.IsNullOrWhiteSpace(response.ZoneState)
+                                ? "ACTIVE"
+                                : response.ZoneState;
+                            deviceState.LastSeenAt = now;
+                            deviceState.IsOnline = true;
+                        },
                         cancellationToken);
-                    if (deviceState is null)
-                    {
-                        deviceState = new DeviceState { DeviceId = response.DeviceId };
-                        db.DeviceStates.Add(deviceState);
-                    }
-
-                    deviceState.AlarmActive = true;
-                    deviceState.PendingCommand = "NONE";
-                    deviceState.ZoneState = string.IsNullOrWhiteSpace(response.ZoneState)
-                        ? "ACTIVE"
-                        : response.ZoneState;
-                    deviceState.LastSeenAt = now;
-                    deviceState.IsOnline = true;
                     await db.SaveChangesAsync(cancellationToken);
                     if (spoofIncident is not null)
                     {
@@ -97,23 +107,45 @@ namespace ByggepladsSafety.Api.Controllers
                 }
             }
 
-s            var isLocalAck = string.Equals(response.EventType, "LOCAL_ACK", StringComparison.OrdinalIgnoreCase);
+            var isLocalAck = string.Equals(response.EventType, "LOCAL_ACK", StringComparison.OrdinalIgnoreCase);
             var isAutoClear = string.Equals(response.EventType, "AUTO_CLEAR", StringComparison.OrdinalIgnoreCase);
             if (isLocalAck || isAutoClear)
             {
                 var now = DateTimeOffset.UtcNow;
                 var ackSource = isAutoClear ? "AUTO_BEACON_LOST" : "ARDUINO_BUTTON";
-                var incident = await db.Incidents
-                    .Where(item => item.DeviceId == response.DeviceId && item.Status != "ACKNOWLEDGED")
-                    .OrderByDescending(item => item.CreatedAt)
-                    .FirstOrDefaultAsync(cancellationToken);
+                Guid? clearedIncidentId = null;
+                string? clearedBeaconId = null;
+                string? clearedWorkerName = null;
+                int? clearedDuration = null;
 
-                if (incident is not null)
+                if (breachTracker.TryCompleteLatestForDevice(response.DeviceId, out var activeBreach)
+                    && activeBreach is not null)
                 {
-                    incident.Status = "ACKNOWLEDGED";
-                    incident.AcknowledgedAt = now;
-                    incident.ReactionTimeSeconds = Math.Max(0, (int)(now - incident.CreatedAt).TotalSeconds);
-                    incident.AckSource = ackSource;
+                    var durationSeconds = Math.Max(0, (int)Math.Round((now - activeBreach.StartedAt).TotalSeconds));
+                    var finalIncident = new Incident
+                    {
+                        Id = activeBreach.IncidentId,
+                        WorkerId = activeBreach.WorkerId,
+                        WorkerName = activeBreach.WorkerName,
+                        DeviceId = response.DeviceId,
+                        BeaconId = activeBreach.BeaconId,
+                        BleUuid = activeBreach.BeaconId,
+                        EventType = "BREACH",
+                        RssiValue = activeBreach.InitialRssi,
+                        Status = "ACKNOWLEDGED",
+                        CreatedAt = activeBreach.StartedAt,
+                        StartedAt = activeBreach.StartedAt,
+                        EndedAt = now,
+                        DurationSeconds = durationSeconds,
+                        AcknowledgedAt = now,
+                        ReactionTimeSeconds = durationSeconds,
+                        AckSource = ackSource
+                    };
+                    db.Incidents.Add(finalIncident);
+                    clearedIncidentId = finalIncident.Id;
+                    clearedBeaconId = activeBreach.BeaconId;
+                    clearedWorkerName = activeBreach.WorkerName;
+                    clearedDuration = durationSeconds;
                 }
 
                 var deviceState = await db.DeviceStates.SingleOrDefaultAsync(
@@ -130,7 +162,14 @@ s            var isLocalAck = string.Equals(response.EventType, "LOCAL_ACK", Str
                 await db.SaveChangesAsync(cancellationToken);
                 await hubContext.Clients.Group(SafetyHub.SafetyGroup).SendAsync(
                     "ClearAlarm",
-                    new AlarmClearedNotification(incident?.Id, ackSource, now),
+                    new AlarmClearedNotification(
+                        clearedIncidentId,
+                        ackSource,
+                        now,
+                        response.DeviceId,
+                        clearedBeaconId,
+                        clearedWorkerName,
+                        clearedDuration),
                     cancellationToken);
             }
             else if (string.Equals(response.EventType, "HEARTBEAT", StringComparison.OrdinalIgnoreCase))
@@ -202,30 +241,238 @@ s            var isLocalAck = string.Equals(response.EventType, "LOCAL_ACK", Str
                 var now = DateTimeOffset.UtcNow;
                 var incident = CreateIncident(response, response.EventType, now, activeWorkerId);
                 db.Incidents.Add(incident);
-                var deviceState = await db.DeviceStates.SingleOrDefaultAsync(
-                    state => state.DeviceId == response.DeviceId,
+                await UpsertDeviceStateAsync(
+                    response.DeviceId,
+                    deviceState =>
+                    {
+                        deviceState.AlarmActive = true;
+                        deviceState.PendingCommand = "NONE";
+                        deviceState.ZoneState = string.IsNullOrWhiteSpace(response.ZoneState)
+                            ? "ACTIVE"
+                            : response.ZoneState;
+                        deviceState.LastTemperature = response.Temperature;
+                        deviceState.LastHumidity = response.Humidity;
+                        deviceState.LastSeenAt = now;
+                        deviceState.IsOnline = true;
+                    },
                     cancellationToken);
-                if (deviceState is null)
-                {
-                    deviceState = new DeviceState { DeviceId = response.DeviceId };
-                    db.DeviceStates.Add(deviceState);
-                }
-
-                deviceState.AlarmActive = true;
-                deviceState.PendingCommand = "NONE";
-                deviceState.ZoneState = string.IsNullOrWhiteSpace(response.ZoneState)
-                    ? "ACTIVE"
-                    : response.ZoneState;
-                deviceState.LastTemperature = response.Temperature;
-                deviceState.LastHumidity = response.Humidity;
-                deviceState.LastSeenAt = now;
-                deviceState.IsOnline = true;
                 await db.SaveChangesAsync(cancellationToken);
 
                 await BroadcastAlarmAsync(incident, response, cancellationToken);
             }
 
             return Ok(response.EventType);
+        }
+
+        private async Task<IActionResult> HandleBreachStartAsync(
+            ArduinoResponse response,
+            CancellationToken cancellationToken)
+        {
+            var beaconId = ResolveBeaconId(response);
+            if (string.IsNullOrWhiteSpace(beaconId))
+            {
+                return BadRequest(new { message = "BREACH_START requires beaconId or bleUuid." });
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            var activeShift = await FindActiveShiftByBeaconAsync(beaconId, cancellationToken);
+            var workerId = activeShift?.WorkerId;
+            var workerName = activeShift?.Worker.FullName ?? "Unknown / Unregistered";
+
+            var breach = breachTracker.Start(
+                response.DeviceId,
+                beaconId,
+                workerId,
+                workerName,
+                now,
+                response.Rssi != 0 ? (int?)response.Rssi : null);
+
+            await UpsertDeviceStateAsync(
+                response.DeviceId,
+                deviceState =>
+                {
+                    deviceState.AlarmActive = true;
+                    deviceState.PendingCommand = "NONE";
+                    deviceState.ZoneState = string.IsNullOrWhiteSpace(response.ZoneState)
+                        ? "ACTIVE"
+                        : response.ZoneState;
+                    deviceState.LastSeenAt = now;
+                    deviceState.IsOnline = true;
+                },
+                cancellationToken);
+            await db.SaveChangesAsync(cancellationToken);
+
+            var notification = new AlarmNotification(
+                breach.IncidentId,
+                "BREACH_START",
+                response.DeviceId,
+                beaconId,
+                response.Rssi,
+                null,
+                null,
+                breach.StartedAt,
+                workerName,
+                beaconId,
+                "ACTIVE");
+
+            await hubContext.Clients.Group(SafetyHub.SafetyGroup).SendAsync(
+                "TriggerAlarm",
+                notification,
+                cancellationToken);
+
+            if (workerId is not null)
+            {
+                await webPushNotificationService.SendAlarmToWorkerAsync(
+                    workerId.Value,
+                    notification,
+                    cancellationToken);
+            }
+
+            return Ok(new
+            {
+                eventType = "BREACH_START",
+                incidentId = breach.IncidentId,
+                beaconId,
+                workerName,
+                status = "ACTIVE"
+            });
+        }
+
+        private async Task<IActionResult> HandleBreachEndAsync(
+            ArduinoResponse response,
+            CancellationToken cancellationToken)
+        {
+            var beaconId = ResolveBeaconId(response);
+            if (string.IsNullOrWhiteSpace(beaconId))
+            {
+                return BadRequest(new { message = "BREACH_END requires beaconId or bleUuid." });
+            }
+
+            var endedAt = DateTimeOffset.UtcNow;
+            Guid incidentId;
+            Guid? workerId;
+            string workerName;
+            DateTimeOffset startedAt;
+            int? initialRssi;
+
+            if (breachTracker.TryComplete(response.DeviceId, beaconId, out var breach) && breach is not null)
+            {
+                incidentId = breach.IncidentId;
+                workerId = breach.WorkerId;
+                workerName = breach.WorkerName;
+                startedAt = breach.StartedAt;
+                initialRssi = breach.InitialRssi;
+            }
+            else
+            {
+                var activeShift = await FindActiveShiftByBeaconAsync(beaconId, cancellationToken);
+                incidentId = Guid.NewGuid();
+                workerId = activeShift?.WorkerId;
+                workerName = activeShift?.Worker.FullName ?? "Unknown / Unregistered";
+                var fallbackDuration = Math.Max(0, response.DurationSeconds ?? 0);
+                startedAt = endedAt.AddSeconds(-fallbackDuration);
+                initialRssi = response.Rssi != 0 ? (int?)response.Rssi : null;
+            }
+
+            var durationSeconds = response.DurationSeconds is > 0
+                ? response.DurationSeconds.Value
+                : Math.Max(0, (int)Math.Round((endedAt - startedAt).TotalSeconds));
+
+            // Append-only: insert a single final breach record when cooldown completes.
+            db.Incidents.Add(new Incident
+            {
+                Id = incidentId,
+                WorkerId = workerId,
+                WorkerName = workerName,
+                DeviceId = response.DeviceId,
+                BeaconId = beaconId,
+                BleUuid = beaconId,
+                EventType = "BREACH",
+                RssiValue = initialRssi,
+                Status = "RESOLVED",
+                CreatedAt = startedAt,
+                StartedAt = startedAt,
+                EndedAt = endedAt,
+                DurationSeconds = durationSeconds,
+                ReactionTimeSeconds = durationSeconds,
+                AckSource = "AUTO_COOLDOWN"
+            });
+
+            await UpsertDeviceStateAsync(
+                response.DeviceId,
+                deviceState =>
+                {
+                    deviceState.AlarmActive = false;
+                    deviceState.PendingCommand = "NONE";
+                    deviceState.ZoneState = string.IsNullOrWhiteSpace(response.ZoneState)
+                        ? deviceState.ZoneState
+                        : response.ZoneState;
+                    deviceState.LastSeenAt = endedAt;
+                    deviceState.IsOnline = true;
+                },
+                cancellationToken);
+            await db.SaveChangesAsync(cancellationToken);
+
+            await hubContext.Clients.Group(SafetyHub.SafetyGroup).SendAsync(
+                "ClearAlarm",
+                new AlarmClearedNotification(
+                    incidentId,
+                    "BREACH_END",
+                    endedAt,
+                    response.DeviceId,
+                    beaconId,
+                    workerName,
+                    durationSeconds),
+                cancellationToken);
+
+            return Ok(new
+            {
+                eventType = "BREACH_END",
+                incidentId,
+                beaconId,
+                workerName,
+                startedAt,
+                endedAt,
+                durationSeconds
+            });
+        }
+
+        private async Task<Shift?> FindActiveShiftByBeaconAsync(
+            string beaconId,
+            CancellationToken cancellationToken)
+        {
+            var normalized = beaconId.Trim().ToLower();
+            return await db.Shifts
+                .AsNoTracking()
+                .Include(shift => shift.Worker)
+                .Where(shift => shift.CheckOutTime == null
+                    && ((shift.BeaconId != null && shift.BeaconId.ToLower() == normalized)
+                        || (shift.Worker.BeaconId != null && shift.Worker.BeaconId.ToLower() == normalized)
+                        || shift.Worker.BleBeaconUuid.ToLower() == normalized))
+                .OrderByDescending(shift => shift.CheckInTime)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
+        private async Task UpsertDeviceStateAsync(
+            string deviceId,
+            Action<DeviceState> update,
+            CancellationToken cancellationToken)
+        {
+            var deviceState = await db.DeviceStates.SingleOrDefaultAsync(
+                state => state.DeviceId == deviceId,
+                cancellationToken);
+            if (deviceState is null)
+            {
+                deviceState = new DeviceState { DeviceId = deviceId };
+                db.DeviceStates.Add(deviceState);
+            }
+
+            update(deviceState);
+        }
+
+        private static string ResolveBeaconId(ArduinoResponse response)
+        {
+            return (string.IsNullOrWhiteSpace(response.BeaconId) ? response.BleUuid : response.BeaconId).Trim();
         }
 
         private static Incident CreateIncident(

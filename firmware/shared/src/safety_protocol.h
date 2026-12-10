@@ -11,10 +11,17 @@ const char *API_PATH_RADAR_STATE = "/api/devices/ARDUINO-HAZARD-02/state";
 
 // Event names (must match the C# TelemetryController strings)
 const char *EVENT_CRANE_RADAR = "CRANE_RADAR";
+const char *EVENT_BREACH_START = "BREACH_START";
+const char *EVENT_BREACH_END = "BREACH_END";
 const char *EVENT_LOCAL_ACK = "LOCAL_ACK";
 const char *EVENT_CLIMATE_DATA = "CLIMATE_DATA";
 const char *EVENT_HEARTBEAT = "HEARTBEAT";
 const char *EVENT_SECURITY_TAMPER = "SECURITY_TAMPER";
+
+// BLE Beacon matching (nRF Connect local names, e.g. "WORKER-01")
+const char *BEACON_NAME_PREFIX = "WORKER-";
+const char *KNOWN_BEACON_IDS[] = {"WORKER-01", "WORKER-02", "WORKER-03"};
+const int KNOWN_BEACON_COUNT = 3;
 
 // Zone status strings
 const char *ZONE_ACTIVE = "ACTIVE";
@@ -28,8 +35,10 @@ const unsigned long CLIMATE_INTERVAL_MS =
     30000; // Send temp & humidity every 30s
 const unsigned long STATE_POLL_INTERVAL_MS =
     1500; // Check if worker ACKed on phone every 1.5s
+const unsigned long BREACH_COOLDOWN_MS =
+    5000; // Clear alarm after 5s without close signal
 const unsigned long RSSI_DEBOUNCE_MS =
-    1500; // Worker must stay close for 1.5s before alarm
+    1500; // Legacy debounce constant
 const unsigned long ALARM_BLINK_INTERVAL_MS =
     250; // Fast red blink + beep speed during alarm
 const unsigned long ACK_COOLDOWN_MS =

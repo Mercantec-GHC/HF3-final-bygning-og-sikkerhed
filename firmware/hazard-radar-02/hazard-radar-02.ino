@@ -1,5 +1,7 @@
 #include <SPI.h>
+#include <ctype.h>
 #include <math.h>
+#include <string.h>
 #include <WiFiNINA.h>
 #include <ArduinoBLE.h>
 #include <Arduino_MKRIoTCarrier.h>
@@ -12,16 +14,15 @@
 MKRIoTCarrier carrier;
 WiFiClient wifiClient;
 
-// Main radar state machine
+// Main radar state machine (IDLE / ALARM)
 enum RadarState {
-  IDLE,         // Safe: green LEDs, buzzer off
-  DETECTING,    // Worker detected nearby: counting 1.5s debounce before triggering alarm
-  ALARM_ACTIVE  // Confirmed danger: blinking red LEDs + siren until someone ACKs
+  IDLE,   // Safe: green LEDs (or yellow when paused), buzzer off
+  ALARM   // Breach / tamper / test active: blinking red LEDs + buzzer
 };
 
 RadarState currentState = IDLE;
-unsigned long detectStartTime = 0;
-unsigned long lastTagSeenTime = 0;
+unsigned long breachStartTime = 0;
+unsigned long lastCloseSignalTime = 0;
 unsigned long lastPrintTime = 0;
 unsigned long lastStatePollTime = 0;
 unsigned long lastBlinkTime = 0;
@@ -35,20 +36,18 @@ bool wdtEnabled = false;
 bool zonePaused = false;
 bool isManualTestAlarm = false;
 bool isBeaconAlarm = false;
-unsigned long releaseStartTime = 0;
 
-// TEMP for testing in the library: true = LEDs still blink, but the siren is silent.
-// Set back to false for the final demonstration.
-const bool SIREN_MUTED = true;
+// Set to true only during silent desk tests; false enables the local buzzer.
+const bool SIREN_MUTED = false;
 
 // Circular buffer for the last 5 BLE RSSI readings (smooths out signal jumps from metal/concrete)
 int rssiSamples[RSSI_WINDOW_SIZE];
 int rssiIndex = 0;
 int rssiCount = 0;
 int lastAvgRssi = -100;
-const char* activeBeaconUuid = WORKER_BEACON_UUID;
+char activeBeaconId[64] = "";
 
-// Clear old RSSI history after an alarm is acknowledged
+// Clear old RSSI history after an alarm finishes
 void resetRssiFilter() {
   rssiIndex = 0;
   rssiCount = 0;
@@ -74,6 +73,57 @@ int updateRssiAverage(int newRssi) {
 
 const char* currentZoneName() {
   return zonePaused ? ZONE_PAUSED : ZONE_ACTIVE;
+}
+
+bool equalsIgnoreCase(const char* a, const char* b) {
+  if (a == nullptr || b == nullptr) {
+    return false;
+  }
+  while (*a != '\0' && *b != '\0') {
+    if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) {
+      return false;
+    }
+    a++;
+    b++;
+  }
+  return *a == *b;
+}
+
+// Match BLE advertisements from nRF Connect by prefix ("WORKER-") or explicit known IDs
+bool isKnownWorkerBeacon(BLEDevice& peripheral, char* outBeaconId, size_t outSize) {
+  if (outSize == 0) {
+    return false;
+  }
+  outBeaconId[0] = '\0';
+
+  if (peripheral.hasLocalName()) {
+    char localName[64];
+    peripheral.localName().toCharArray(localName, sizeof(localName));
+
+    if (strncmp(localName, BEACON_NAME_PREFIX, strlen(BEACON_NAME_PREFIX)) == 0) {
+      snprintf(outBeaconId, outSize, "%s", localName);
+      return true;
+    }
+
+    for (int i = 0; i < KNOWN_BEACON_COUNT; i++) {
+      if (equalsIgnoreCase(localName, KNOWN_BEACON_IDS[i])) {
+        snprintf(outBeaconId, outSize, "%s", KNOWN_BEACON_IDS[i]);
+        return true;
+      }
+    }
+  }
+
+  // Fallback for legacy hardware tags advertising WORKER_BEACON_UUID without LocalName
+  if (peripheral.hasAdvertisedServiceUuid()) {
+    char uuidBuf[64];
+    peripheral.advertisedServiceUuid().toCharArray(uuidBuf, sizeof(uuidBuf));
+    if (equalsIgnoreCase(uuidBuf, WORKER_BEACON_UUID)) {
+      snprintf(outBeaconId, outSize, "%s", KNOWN_BEACON_IDS[0]);
+      return true;
+    }
+  }
+
+  return false;
 }
 
 // Show diagnostic boot screen (Device ID, Wi-Fi IP, NTP status) for 2.5s at startup
@@ -117,7 +167,7 @@ void showBootSplash() {
   }
 }
 
-// Show current radar status (ACTIVE / PAUSED / ALARM!) and touch button hints on the screen
+// Show current radar status (ACTIVE / PAUSED / ALARM!) and active Beacon ID on screen
 void drawRadarStatusScreen() {
   carrier.display.fillScreen(ST77XX_BLACK);
   carrier.display.setTextColor(ST77XX_WHITE);
@@ -126,8 +176,8 @@ void drawRadarStatusScreen() {
   carrier.display.print("HAZARD RADAR");
 
   carrier.display.setTextSize(3);
-  carrier.display.setCursor(30, 88);
-  if (currentState == ALARM_ACTIVE) {
+  carrier.display.setCursor(30, 82);
+  if (currentState == ALARM) {
     carrier.display.setTextColor(ST77XX_RED);
     carrier.display.print("ALARM!");
   } else if (zonePaused) {
@@ -138,8 +188,15 @@ void drawRadarStatusScreen() {
     carrier.display.print("ACTIVE");
   }
 
-  carrier.display.setTextColor(ST77XX_WHITE);
   carrier.display.setTextSize(1);
+  if (currentState == ALARM && activeBeaconId[0] != '\0') {
+    carrier.display.setTextColor(ST77XX_YELLOW);
+    carrier.display.setCursor(30, 132);
+    carrier.display.print("BEACON: ");
+    carrier.display.print(activeBeaconId);
+  }
+
+  carrier.display.setTextColor(ST77XX_WHITE);
   carrier.display.setCursor(26, 175);
   carrier.display.print("T0:ACK   T1:PAUSE   T2:TEST");
 }
@@ -187,9 +244,13 @@ void updateAlarmBlink(unsigned long now) {
 }
 
 // Send signed JSON event to C# backend (POST /api/telemetry/event)
-bool sendTelemetryEvent(const char* eventType, const char* bleUuid, int rssi) {
+bool sendTelemetryEvent(
+    const char* eventType,
+    const char* beaconId,
+    int rssi,
+    unsigned long durationSeconds = 0) {
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("Wi-Fi offline: cannot send event (local Fail-Safe siren keeps running).");
+    Serial.println("Wi-Fi offline: cannot send event (local Fail-Safe alarm keeps running).");
     return false;
   }
 
@@ -200,11 +261,15 @@ bool sendTelemetryEvent(const char* eventType, const char* bleUuid, int rssi) {
 
   JsonDocument doc;
   doc["eventType"] = eventType;
-  if (bleUuid != nullptr) {
-    doc["bleUuid"] = bleUuid;
+  if (beaconId != nullptr && beaconId[0] != '\0') {
+    doc["beaconId"] = beaconId;
+    doc["bleUuid"] = beaconId;
   }
   if (rssi != 0) {
     doc["rssi"] = rssi;
+  }
+  if (strcmp(eventType, EVENT_BREACH_END) == 0) {
+    doc["durationSeconds"] = durationSeconds;
   }
   doc["zoneState"] = currentZoneName();
 
@@ -279,7 +344,6 @@ bool sendTelemetryEvent(const char* eventType, const char* bleUuid, int rssi) {
 }
 
 // Poll C# backend (GET /api/devices/ARDUINO-HAZARD-02/state) during active alarm
-// Returns true if worker/foreman clicked ACK on phone or dashboard
 bool checkRemoteAlarmClear() {
   if (WiFi.status() != WL_CONNECTED) {
     return false;
@@ -289,8 +353,6 @@ bool checkRemoteAlarmClear() {
     return false;
   }
 
-  // Keep the watchdog paused for the whole HTTP transaction: find()/deserializeJson()
-  // can block for up to 1s each, which is enough to trip the 2s hardware watchdog.
   if (wdtEnabled) {
     Watchdog.disable();
   }
@@ -315,7 +377,6 @@ bool checkRemoteAlarmClear() {
   snprintf(timestampHeader, sizeof(timestampHeader), "X-Timestamp: %lu", timestamp);
 
   // HTTP/1.0 makes Kestrel close the connection without chunked transfer encoding.
-  // ArduinoJson cannot parse chunk-size lines (it returns InvalidInput on HTTP/1.1).
   wifiClient.print("GET ");
   wifiClient.print(API_PATH_RADAR_STATE);
   wifiClient.println(" HTTP/1.0");
@@ -332,7 +393,6 @@ bool checkRemoteAlarmClear() {
   while (wifiClient.connected() && !wifiClient.available() && (millis() - waitStart < 1500)) {
   }
 
-  // Skip HTTP headers until the blank line before JSON body
   if (!wifiClient.find("\r\n\r\n")) {
     wifiClient.stop();
     if (wdtEnabled) {
@@ -360,12 +420,8 @@ bool checkRemoteAlarmClear() {
   return (!alarmActive) || (strcmp(command, "CLEAR_ALARM") == 0);
 }
 
-// Send HEARTBEAT every 5s (skipped during the 1.5s DETECTING window so alarm is never delayed)
+// Send HEARTBEAT every 5s
 void sendHeartbeatIfDue(unsigned long now) {
-  if (currentState == DETECTING) {
-    return;
-  }
-
   if (now - lastPrintTime >= HEARTBEAT_INTERVAL_MS) {
     Serial.println("Sending HEARTBEAT to server...");
     sendTelemetryEvent(EVENT_HEARTBEAT, nullptr, 0);
@@ -374,7 +430,6 @@ void sendHeartbeatIfDue(unsigned long now) {
 }
 
 // Read built-in LSM6DS3 accelerometer to detect if someone hits or moves the radar
-// When resting still, gravity = 1.0g. If total force jumps >0.6g away from 1.0g -> trigger tamper alarm
 void checkTamperIfDue(unsigned long now) {
   if (now - lastTamperSentTime < TAMPER_COOLDOWN_MS) {
     return;
@@ -396,11 +451,11 @@ void checkTamperIfDue(unsigned long now) {
     Serial.print(totalG, 2);
     Serial.println(")");
 
-    if (currentState != ALARM_ACTIVE) {
-      currentState = ALARM_ACTIVE;
+    if (currentState != ALARM) {
+      currentState = ALARM;
       isManualTestAlarm = false;
       isBeaconAlarm = false;
-      releaseStartTime = 0;
+      activeBeaconId[0] = '\0';
       alarmBlinkOn = true;
       lastBlinkTime = now;
       lastStatePollTime = now;
@@ -421,7 +476,6 @@ void connectWiFiOnce() {
   Serial.print("Connecting to Wi-Fi: ");
   Serial.println(WIFI_SSID);
 
-  // Pause Watchdog during WiFi.begin() because connecting can take several seconds
   if (wdtEnabled) {
     Watchdog.disable();
   }
@@ -438,6 +492,23 @@ void connectWiFiOnce() {
   }
 }
 
+void clearToIdle(unsigned long now, bool startAckCooldown) {
+  currentState = IDLE;
+  isManualTestAlarm = false;
+  isBeaconAlarm = false;
+  breachStartTime = 0;
+  lastCloseSignalTime = 0;
+  activeBeaconId[0] = '\0';
+  setAlarmHardware(false);
+  drawRadarStatusScreen();
+  resetRssiFilter();
+
+  if (startAckCooldown) {
+    inAckCooldown = true;
+    lastAckTime = now;
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   while (!Serial && millis() < 3000) {}
@@ -449,16 +520,14 @@ void setup() {
   Serial.print("Starting device: ");
   Serial.println(DEVICE_ID_RADAR);
 
-  // 1. Start BLE first (NINA-W102 runs BLE + Wi-Fi at the same time)
+  // 1. Start BLE scan with duplicates=true so RSSI updates continuously for nRF Connect beacons
   if (!BLE.begin()) {
     Serial.println("ERROR: Could not start BLE!");
-    while (true) {} // Stop here if BLE hardware failed
+    while (true) {}
   }
 
-  // withDuplicates=true is required for continuous RSSI updates: with the default (false)
-  // the controller reports each beacon address only once, so Avg(5) never fills up.
-  BLE.scanForUuid(WORKER_BEACON_UUID, true);
-  Serial.println("BLE scanner started. Listening for worker helmet tags...");
+  BLE.scan(true);
+  Serial.println("BLE scanner started. Listening for nRF Connect beacons (prefix WORKER-)...");
 
   // 2. Connect to Wi-Fi afterwards (if Wi-Fi fails, BLE Fail-Safe still works)
   connectWiFiOnce();
@@ -479,37 +548,29 @@ void loop() {
 
   // 1. Check Carrier touch buttons: Touch0 = ACK, Touch1 = PAUSE/ACTIVE, Touch2 = MANUAL TEST
   carrier.Buttons.update();
-  if (currentState == ALARM_ACTIVE && carrier.Buttons.onTouchDown(TOUCH0)) {
+  if (currentState == ALARM && carrier.Buttons.onTouchDown(TOUCH0)) {
     bool wasManualTest = isManualTestAlarm;
-    currentState = IDLE;
-    isManualTestAlarm = false;
-    isBeaconAlarm = false;
-    releaseStartTime = 0;
-    setAlarmHardware(false);
-    drawRadarStatusScreen();
-    inAckCooldown = true;
-    lastAckTime = now;
+    char clearedBeacon[64];
+    snprintf(clearedBeacon, sizeof(clearedBeacon), "%s", activeBeaconId);
+    int clearedRssi = lastAvgRssi;
+
+    clearToIdle(now, true);
     Serial.println("LOCAL_ACK! Alarm cleared via Touch0.");
     if (!wasManualTest) {
-      sendTelemetryEvent(EVENT_LOCAL_ACK, activeBeaconUuid, lastAvgRssi);
+      sendTelemetryEvent(EVENT_LOCAL_ACK, clearedBeacon, clearedRssi);
     }
-    resetRssiFilter();
-  } else if (currentState != ALARM_ACTIVE && carrier.Buttons.onTouchDown(TOUCH1)) {
+    return;
+  } else if (currentState != ALARM && carrier.Buttons.onTouchDown(TOUCH1)) {
     zonePaused = !zonePaused;
-    currentState = IDLE;
-    isBeaconAlarm = false;
-    releaseStartTime = 0;
-    resetRssiFilter();
-    setAlarmHardware(false);
-    drawRadarStatusScreen();
+    clearToIdle(now, false);
     Serial.print("Zone state toggled via Touch1 -> ");
     Serial.println(currentZoneName());
     sendTelemetryEvent(EVENT_HEARTBEAT, nullptr, 0);
-  } else if (currentState != ALARM_ACTIVE && !zonePaused && carrier.Buttons.onTouchDown(TOUCH2)) {
-    currentState = ALARM_ACTIVE;
+  } else if (currentState != ALARM && !zonePaused && carrier.Buttons.onTouchDown(TOUCH2)) {
+    currentState = ALARM;
     isManualTestAlarm = true;
     isBeaconAlarm = false;
-    releaseStartTime = 0;
+    activeBeaconId[0] = '\0';
     alarmBlinkOn = true;
     lastBlinkTime = now;
     lastStatePollTime = now;
@@ -528,47 +589,49 @@ void loop() {
     connectWiFiOnce();
   }
 
-  // 4. Blink siren/LEDs during active alarm, track the beacon, and poll backend every 1.5s
-  if (currentState == ALARM_ACTIVE) {
+  // 4. ALARM state: blink LEDs/buzzer, reset 5s cooldown on close beacon signal, or clear on cooldown expiry
+  if (currentState == ALARM) {
     updateAlarmBlink(now);
 
-    // Radar alarm: clear automatically when the worker walks away.
-    // Tamper and manual-test alarms stay latched until Touch0 / dashboard ACK.
     if (isBeaconAlarm) {
       BLEDevice peripheral = BLE.available();
       if (peripheral) {
-        lastTagSeenTime = now;
-        int rawRssi = peripheral.rssi();
-        lastAvgRssi = updateRssiAverage(rawRssi);
-        Serial.print("Alarm RSSI: ");
-        Serial.print(rawRssi);
-        Serial.print(" | Avg(5): ");
-        Serial.println(lastAvgRssi);
-      }
+        char foundId[64];
+        if (isKnownWorkerBeacon(peripheral, foundId, sizeof(foundId))
+            && equalsIgnoreCase(foundId, activeBeaconId)) {
+          int rawRssi = peripheral.rssi();
+          int avgRssi = updateRssiAverage(rawRssi);
+          lastAvgRssi = avgRssi;
 
-      bool beaconGone = (now - lastTagSeenTime > ALARM_RELEASE_MS);
-      if (beaconGone) {
-        releaseStartTime = 0;
-      } else if (lastAvgRssi < RSSI_RELEASE_THRESHOLD) {
-        if (releaseStartTime == 0) {
-          releaseStartTime = now;
-          Serial.println("RSSI below release threshold, starting 3s auto-clear timer...");
+          Serial.print("ALARM BLE [");
+          Serial.print(foundId);
+          Serial.print("] Raw RSSI: ");
+          Serial.print(rawRssi);
+          Serial.print(" | Avg(5): ");
+          Serial.println(avgRssi);
+
+          if (avgRssi >= RSSI_ALARM_THRESHOLD) {
+            lastCloseSignalTime = now; // Reset 5s cooldown while beacon stays inside proximity zone
+          }
         }
-      } else {
-        releaseStartTime = 0;
       }
 
-      if (beaconGone || (releaseStartTime != 0 && now - releaseStartTime >= ALARM_RELEASE_MS)) {
-        currentState = IDLE;
-        isBeaconAlarm = false;
-        releaseStartTime = 0;
-        setAlarmHardware(false);
-        drawRadarStatusScreen();
-        inAckCooldown = true;
-        lastAckTime = now;
-        Serial.println("AUTO_CLEAR! Worker left the zone, alarm stopped.");
-        sendTelemetryEvent(EVENT_AUTO_CLEAR, activeBeaconUuid, lastAvgRssi);
-        resetRssiFilter();
+      // 5-second continuous absence of close signal -> return to IDLE and emit BREACH_END
+      if (now - lastCloseSignalTime >= BREACH_COOLDOWN_MS) {
+        char endedBeacon[64];
+        snprintf(endedBeacon, sizeof(endedBeacon), "%s", activeBeaconId);
+        int endedRssi = lastAvgRssi;
+        unsigned long durationSeconds = (now - breachStartTime + 500UL) / 1000UL;
+        if (durationSeconds == 0) {
+          durationSeconds = 1;
+        }
+
+        clearToIdle(now, false);
+        Serial.print("BREACH_END [");
+        Serial.print(endedBeacon);
+        Serial.print("] Duration (s): ");
+        Serial.println(durationSeconds);
+        sendTelemetryEvent(EVENT_BREACH_END, endedBeacon, endedRssi, durationSeconds);
         return;
       }
     }
@@ -576,14 +639,7 @@ void loop() {
     if (!isManualTestAlarm && (now - lastStatePollTime >= STATE_POLL_INTERVAL_MS)) {
       lastStatePollTime = now;
       if (checkRemoteAlarmClear()) {
-        currentState = IDLE;
-        isBeaconAlarm = false;
-        releaseStartTime = 0;
-        setAlarmHardware(false);
-        drawRadarStatusScreen();
-        inAckCooldown = true;
-        lastAckTime = now;
-        resetRssiFilter();
+        clearToIdle(now, true);
         Serial.println("REMOTE_ACK! Alarm cleared from phone/dashboard.");
       }
     }
@@ -597,7 +653,7 @@ void loop() {
     return;
   }
 
-  // 5. Wait 5s after ACK so the worker has time to step out of the zone (wraparound-safe subtraction)
+  // 5. Wait 5s after manual ACK so the worker can walk out of the zone
   if (inAckCooldown) {
     if (now - lastAckTime < ACK_COOLDOWN_MS) {
       BLEDevice ignored = BLE.available();
@@ -607,55 +663,47 @@ void loop() {
     inAckCooldown = false;
   }
 
-  // 6. Read incoming BLE packet from the worker's helmet beacon (already filtered by UUID)
+  // 6. IDLE state: scan BLE advertisements for known worker beacons (nRF Connect prefix / list)
   BLEDevice peripheral = BLE.available();
-  if (peripheral) {
-    lastTagSeenTime = now;
-    int rawRssi = peripheral.rssi();
-    int avgRssi = updateRssiAverage(rawRssi);
-    lastAvgRssi = avgRssi;
-
-    Serial.print("Raw RSSI: ");
-    Serial.print(rawRssi);
-    Serial.print(" | Avg(5): ");
-    Serial.println(avgRssi);
-
-    if (avgRssi >= RSSI_ALARM_THRESHOLD) {
-      if (currentState == IDLE) {
-        currentState = DETECTING;
-        detectStartTime = now;
-        Serial.println("State -> DETECTING (waiting 1.5s debounce)...");
-      }
-    } else if (currentState == DETECTING) {
-      currentState = IDLE;
-      Serial.println("Signal dropped below threshold -> back to IDLE");
-    }
+  if (!peripheral) {
+    return;
   }
 
-  // 7. Confirm alarm once worker stays inside the danger zone for the full 1.5s debounce
-  if (currentState == DETECTING) {
-    // Require a recent advertisement during the whole debounce. Previously the timeout
-    // (2s) was longer than the debounce (1.5s), so a single stray packet was enough
-    // to trigger the alarm even when the phone was already far away.
-    if (now - lastTagSeenTime > BEACON_LOST_TIMEOUT_MS) {
-      currentState = IDLE;
-      Serial.println("Beacon lost during debounce -> back to IDLE");
-    } else if (now - detectStartTime >= RSSI_DEBOUNCE_MS) {
-      currentState = ALARM_ACTIVE;
-      isManualTestAlarm = false;
-      isBeaconAlarm = true;
-      releaseStartTime = 0;
-      alarmBlinkOn = true;
-      lastBlinkTime = now;
-      lastStatePollTime = now;
-      setAlarmHardware(true);
-      drawRadarStatusScreen();
-      if (SIREN_MUTED) {
-        Serial.println("ALARM_ACTIVE! Red LEDs blinking (siren muted for test).");
-      } else {
-        Serial.println("ALARM_ACTIVE! Siren and red LEDs triggered!");
-      }
-      sendTelemetryEvent(EVENT_CRANE_RADAR, activeBeaconUuid, lastAvgRssi);
-    }
+  char foundBeaconId[64];
+  if (!isKnownWorkerBeacon(peripheral, foundBeaconId, sizeof(foundBeaconId))) {
+    return;
+  }
+
+  int rawRssi = peripheral.rssi();
+  int avgRssi = updateRssiAverage(rawRssi);
+  lastAvgRssi = avgRssi;
+
+  Serial.print("BLE [");
+  Serial.print(foundBeaconId);
+  Serial.print("] Raw RSSI: ");
+  Serial.print(rawRssi);
+  Serial.print(" | Avg(5): ");
+  Serial.println(avgRssi);
+
+  if (avgRssi >= RSSI_ALARM_THRESHOLD) {
+    snprintf(activeBeaconId, sizeof(activeBeaconId), "%s", foundBeaconId);
+    currentState = ALARM;
+    isManualTestAlarm = false;
+    isBeaconAlarm = true;
+    breachStartTime = now;
+    lastCloseSignalTime = now;
+    alarmBlinkOn = true;
+    lastBlinkTime = now;
+    lastStatePollTime = now;
+
+    // Hardware Fail-Safe: trigger local LEDs & buzzer first, then send signed BREACH_START
+    setAlarmHardware(true);
+    drawRadarStatusScreen();
+
+    Serial.print("BREACH_START [");
+    Serial.print(activeBeaconId);
+    Serial.print("] Avg RSSI: ");
+    Serial.println(avgRssi);
+    sendTelemetryEvent(EVENT_BREACH_START, activeBeaconId, avgRssi);
   }
 }
