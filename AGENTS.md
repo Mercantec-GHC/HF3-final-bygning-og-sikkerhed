@@ -39,6 +39,7 @@ AI-agenter må **kun** implementere `Should have` og `Nice to have`, når alle `
 Understøttede `eventType`-værdier:
 * `CRANE_RADAR` — Arbejder detekteret i farezone (`bleUuid`, `rssi`, `zoneState`).
 * `LOCAL_ACK` — Arbejder/formand kvitterede fysisk via `Touch0` på `Arduino #2`.
+* `AUTO_CLEAR` — `Arduino #2` registrerede, at arbejderens beacon forlod farezonen (RSSI under release-tærsklen eller ingen advertisement i 3 s); alarmen stoppes lokalt, og den seneste incident kvitteres automatisk.
 * `CLIMATE_DATA` — `HTS221` måling fra `Arduino #1` (`temperature`, `humidity`).
 * `HEARTBEAT` — $5\text{ s}$ `ALIVE`-puls fra `Arduino #1` og `Arduino #2` (`zoneState`).
 * `SECURITY_TAMPER` — `LSM6DS3` rystelses-/flytningsalarm fra `Arduino #2`.

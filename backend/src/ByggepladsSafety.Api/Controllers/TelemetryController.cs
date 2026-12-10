@@ -97,9 +97,12 @@ namespace ByggepladsSafety.Api.Controllers
                 }
             }
 
-            if (string.Equals(response.EventType, "LOCAL_ACK", StringComparison.OrdinalIgnoreCase))
+s            var isLocalAck = string.Equals(response.EventType, "LOCAL_ACK", StringComparison.OrdinalIgnoreCase);
+            var isAutoClear = string.Equals(response.EventType, "AUTO_CLEAR", StringComparison.OrdinalIgnoreCase);
+            if (isLocalAck || isAutoClear)
             {
                 var now = DateTimeOffset.UtcNow;
+                var ackSource = isAutoClear ? "AUTO_BEACON_LOST" : "ARDUINO_BUTTON";
                 var incident = await db.Incidents
                     .Where(item => item.DeviceId == response.DeviceId && item.Status != "ACKNOWLEDGED")
                     .OrderByDescending(item => item.CreatedAt)
@@ -110,7 +113,7 @@ namespace ByggepladsSafety.Api.Controllers
                     incident.Status = "ACKNOWLEDGED";
                     incident.AcknowledgedAt = now;
                     incident.ReactionTimeSeconds = Math.Max(0, (int)(now - incident.CreatedAt).TotalSeconds);
-                    incident.AckSource = "ARDUINO_BUTTON";
+                    incident.AckSource = ackSource;
                 }
 
                 var deviceState = await db.DeviceStates.SingleOrDefaultAsync(
@@ -127,7 +130,7 @@ namespace ByggepladsSafety.Api.Controllers
                 await db.SaveChangesAsync(cancellationToken);
                 await hubContext.Clients.Group(SafetyHub.SafetyGroup).SendAsync(
                     "ClearAlarm",
-                    new AlarmClearedNotification(incident?.Id, "ARDUINO_BUTTON", now),
+                    new AlarmClearedNotification(incident?.Id, ackSource, now),
                     cancellationToken);
             }
             else if (string.Equals(response.EventType, "HEARTBEAT", StringComparison.OrdinalIgnoreCase))
