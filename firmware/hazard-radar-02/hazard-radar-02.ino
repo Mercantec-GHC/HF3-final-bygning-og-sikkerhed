@@ -44,6 +44,9 @@ const char* activeBeaconUuid = WORKER_BEACON_UUID;
 
 // Check if a scanned BLE device advertises either of our two worker beacon UUIDs
 const char* matchWorkerBeacon(BLEDevice& dev) {
+  if (!dev.hasAdvertisedServiceUuid()) {
+    return nullptr;
+  }
   int count = dev.advertisedServiceUuidCount();
   for (int i = 0; i < count; i++) {
     String uuid = dev.advertisedServiceUuid(i);
@@ -272,7 +275,13 @@ bool sendTelemetryEvent(const char* eventType, const char* bleUuid, int rssi) {
     Serial.println(statusLine);
   }
 
+  if (wdtEnabled) {
+    Watchdog.disable();
+  }
   wifiClient.stop();
+  if (wdtEnabled) {
+    Watchdog.enable(WATCHDOG_TIMEOUT_MS);
+  }
   Watchdog.reset();
   return true;
 }
@@ -338,7 +347,13 @@ bool checkRemoteAlarmClear() {
 
   JsonDocument doc;
   DeserializationError err = deserializeJson(doc, wifiClient);
+  if (wdtEnabled) {
+    Watchdog.disable();
+  }
   wifiClient.stop();
+  if (wdtEnabled) {
+    Watchdog.enable(WATCHDOG_TIMEOUT_MS);
+  }
   Watchdog.reset();
 
   if (err) {
