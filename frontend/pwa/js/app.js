@@ -119,8 +119,11 @@
 
     async function getPushSubscription() {
         if (!pushCheckbox.checked) return null;
-        if (!("Notification" in window) || !navigator.serviceWorker) {
-            throw new Error("Pushnotifikationer understøttes ikke af denne browser.");
+        if (!window.isSecureContext) {
+            throw new Error("Pushalarmer kræver HTTPS (eller localhost). Åbn appen via en sikker HTTPS-adresse.");
+        }
+        if (!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+            throw new Error("Pushnotifikationer understøttes ikke i denne browser eller kontekst.");
         }
 
         let permission = Notification.permission;
@@ -132,6 +135,9 @@
         const { publicKey } = await keyResponse.json();
         const registration = await serviceWorkerReady;
         if (!registration) throw new Error("Service Worker kunne ikke startes.");
+        if (!("pushManager" in registration)) {
+            throw new Error("Push API er ikke tilgængelig i denne browser.");
+        }
 
         let subscription = await registration.pushManager.getSubscription();
         if (!subscription) {

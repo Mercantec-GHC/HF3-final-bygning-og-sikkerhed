@@ -1,14 +1,22 @@
 using System.Globalization;
 using System.Threading.RateLimiting;
 using ByggepladsSafety.Api.Authentication;
+using ByggepladsSafety.Api.Configuration;
 using ByggepladsSafety.Api.Data;
 using ByggepladsSafety.Api.Middleware;
 using ByggepladsSafety.Api.Services;
 using Lib.Net.Http.WebPush;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Configuration.EnvironmentVariables;
 using Microsoft.EntityFrameworkCore;
 
+DotEnvLoader.LoadHostValues();
 var builder = WebApplication.CreateBuilder(args);
+foreach (var source in builder.Configuration.Sources.OfType<EnvironmentVariablesConfigurationSource>().ToArray())
+{
+    builder.Configuration.Sources.Remove(source);
+}
+DotEnvLoader.AddMissingValues(builder.Configuration);
 var connectionString = builder.Configuration.GetConnectionString("SafetyDb");
 if (string.IsNullOrWhiteSpace(connectionString))
 {
@@ -90,6 +98,7 @@ builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
 var app = builder.Build();
+
 
 if (app.Environment.IsDevelopment())
 {
