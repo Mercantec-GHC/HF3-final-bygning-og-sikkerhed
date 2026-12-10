@@ -1,5 +1,6 @@
 using ByggepladsSafety.Api.Data;
 using ByggepladsSafety.Api.Models;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -17,6 +18,7 @@ public sealed class DevicesController : ControllerBase
         this.db = db;
     }
 
+    [Authorize(Policy = "Operator")]
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<DeviceStatusResponse>>> GetDevices(
         CancellationToken cancellationToken)
