@@ -42,8 +42,14 @@ int rssiCount = 0;
 int lastAvgRssi = -100;
 const char* activeBeaconUuid = WORKER_BEACON_UUID;
 
-// Check if a scanned BLE device advertises either of our two worker beacon UUIDs
+// Check if a scanned BLE device advertises either of our two worker beacon UUIDs or iOS Local Name "WorkerTag"
 const char* matchWorkerBeacon(BLEDevice& dev) {
+  if (dev.hasLocalName()) {
+    String name = dev.localName();
+    if (name.equalsIgnoreCase("WorkerTag")) {
+      return WORKER_BEACON_UUID;
+    }
+  }
   if (!dev.hasAdvertisedServiceUuid()) {
     return nullptr;
   }
@@ -215,6 +221,11 @@ bool sendTelemetryEvent(const char* eventType, const char* bleUuid, int rssi) {
   char jsonBody[256];
   size_t bodyLen = serializeJson(doc, jsonBody, sizeof(jsonBody));
 
+  // Pause Watchdog for the entire HTTP transaction (WiFi.getTime + connect + read + stop)
+  if (wdtEnabled) {
+    Watchdog.disable();
+  }
+
   // Sign "DeviceId:Timestamp:RawJsonBody" with HMAC-SHA256 to prevent spoofing and replay attacks
   unsigned long timestamp = WiFi.getTime();
   if (timestamp == 0) {
@@ -223,21 +234,17 @@ bool sendTelemetryEvent(const char* eventType, const char* bleUuid, int rssi) {
   char signatureHex[65];
   SafetyCrypto::signTelemetryRequest(SHARED_SECRET_KEY, DEVICE_ID_RADAR, timestamp, jsonBody, signatureHex);
 
-  if (wdtEnabled) {
-    Watchdog.disable();
-  }
   wifiClient.stop();
   bool connected = wifiClient.connect(SERVER_HOST, SERVER_PORT);
-  if (wdtEnabled) {
-    Watchdog.enable(WATCHDOG_TIMEOUT_MS);
-  }
   if (!connected) {
     backendRetryAfter = millis() + BACKEND_OFFLINE_BACKOFF_MS;
     Serial.println("ERROR: Could not connect to C# backend (pausing HTTP retries for 30s)!");
+    if (wdtEnabled) {
+      Watchdog.enable(WATCHDOG_TIMEOUT_MS);
+    }
     return false;
   }
   backendRetryAfter = 0;
-  Watchdog.reset();
 
   char hostHeader[96];
   char timestampHeader[40];
@@ -261,10 +268,9 @@ bool sendTelemetryEvent(const char* eventType, const char* bleUuid, int rssi) {
   wifiClient.println();
   wifiClient.print(jsonBody); // Exact byte length to match Content-Length
 
-  // Wait max 1.5s for HTTP status line so we never block the radar loop
+  // Wait max 1.5s for HTTP status line
   unsigned long waitStart = millis();
   while (wifiClient.connected() && !wifiClient.available() && (millis() - waitStart < 1500)) {
-    Watchdog.reset();
   }
 
   if (wifiClient.available()) {
@@ -275,14 +281,10 @@ bool sendTelemetryEvent(const char* eventType, const char* bleUuid, int rssi) {
     Serial.println(statusLine);
   }
 
-  if (wdtEnabled) {
-    Watchdog.disable();
-  }
   wifiClient.stop();
   if (wdtEnabled) {
     Watchdog.enable(WATCHDOG_TIMEOUT_MS);
   }
-  Watchdog.reset();
   return true;
 }
 
