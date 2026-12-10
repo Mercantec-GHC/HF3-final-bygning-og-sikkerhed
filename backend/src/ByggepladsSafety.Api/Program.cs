@@ -8,7 +8,7 @@ var connectionString = builder.Configuration.GetConnectionString("SafetyDb")
     ?? throw new InvalidOperationException("Connection string 'SafetyDb' is not configured.");
 
 builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseNpgsql(builder.Configuration.GetConnectionString("SafetyDb")));
+    options.UseNpgsql(connectionString));
 builder.Services.Configure<WebPushOptions>(builder.Configuration.GetSection(WebPushOptions.SectionName));
 builder.Services.AddSingleton<PushServiceClient>();
 builder.Services.AddScoped<WebPushNotificationService>();
@@ -21,6 +21,12 @@ builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
 var app = builder.Build();
+
+// Apply pending migrations for the local validation run.
+await using (var scope = app.Services.CreateAsyncScope())
+{
+    await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.MigrateAsync();
+}
 
 if (app.Environment.IsDevelopment())
 {
