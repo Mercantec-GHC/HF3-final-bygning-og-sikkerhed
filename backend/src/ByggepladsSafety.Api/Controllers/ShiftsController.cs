@@ -106,11 +106,12 @@ public sealed class ShiftsController : ControllerBase
         }
 
         var resolvedLower = resolvedBeaconId.ToLower();
+        // Copy to a plain local: EF cannot safely evaluate worker.Id when worker is null.
+        var currentWorkerId = worker?.Id ?? Guid.Empty;
         var otherActiveShiftExists = await db.Shifts
-            .Include(shift => shift.Worker)
             .AnyAsync(
                 shift => shift.CheckOutTime == null
-                    && (worker == null || shift.WorkerId != worker.Id)
+                    && shift.WorkerId != currentWorkerId
                     && ((shift.BeaconId != null && shift.BeaconId.ToLower() == resolvedLower)
                         || (shift.Worker.BeaconId != null && shift.Worker.BeaconId.ToLower() == resolvedLower)
                         || shift.Worker.BleBeaconUuid.ToLower() == resolvedLower),

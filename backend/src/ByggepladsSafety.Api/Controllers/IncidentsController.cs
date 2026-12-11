@@ -30,7 +30,7 @@ public sealed class IncidentsController : ControllerBase
         var query = db.Incidents.AsNoTracking();
         if (activeOnly)
         {
-            query = query.Where(incident => incident.Status != "ACKNOWLEDGED");
+            query = query.Where(incident => incident.Status != "ACKNOWLEDGED" && incident.Status != "RESOLVED");
         }
 
         var incidents = await query
@@ -116,7 +116,8 @@ public sealed class IncidentsController : ControllerBase
             return NotFound();
         }
 
-        if (!string.Equals(incident.Status, "ACKNOWLEDGED", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(incident.Status, "ACKNOWLEDGED", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(incident.Status, "RESOLVED", StringComparison.OrdinalIgnoreCase))
         {
             var acknowledgedAt = DateTimeOffset.UtcNow;
             incident.Status = "ACKNOWLEDGED";

@@ -639,8 +639,18 @@ void loop() {
     if (!isManualTestAlarm && (now - lastStatePollTime >= STATE_POLL_INTERVAL_MS)) {
       lastStatePollTime = now;
       if (checkRemoteAlarmClear()) {
+        bool wasBeaconAlarm = isBeaconAlarm;
+        char clearedBeacon[64];
+        snprintf(clearedBeacon, sizeof(clearedBeacon), "%s", activeBeaconId);
+        int clearedRssi = lastAvgRssi;
+        unsigned long clearedDuration = (now - breachStartTime + 500UL) / 1000UL;
+
         clearToIdle(now, true);
         Serial.println("REMOTE_ACK! Alarm cleared from phone/dashboard.");
+        if (wasBeaconAlarm) {
+          // Close the open breach on the backend so it is not left dangling in memory.
+          sendTelemetryEvent(EVENT_BREACH_END, clearedBeacon, clearedRssi, clearedDuration);
+        }
       }
     }
     return;

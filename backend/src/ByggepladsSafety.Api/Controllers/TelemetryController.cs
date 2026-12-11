@@ -147,6 +147,25 @@ namespace ByggepladsSafety.Api.Controllers
                     clearedWorkerName = activeBreach.WorkerName;
                     clearedDuration = durationSeconds;
                 }
+                else
+                {
+                    // Non-breach alarms (SECURITY_TAMPER, HIGH_TEMP, legacy CRANE_RADAR): update only the
+                    // acknowledgement fields, which AGENTS.md allows for the append-only audit role.
+                    var openIncident = await db.Incidents
+                        .Where(item => item.DeviceId == response.DeviceId
+                            && item.Status != "ACKNOWLEDGED"
+                            && item.Status != "RESOLVED")
+                        .OrderByDescending(item => item.CreatedAt)
+                        .FirstOrDefaultAsync(cancellationToken);
+                    if (openIncident is not null)
+                    {
+                        openIncident.Status = "ACKNOWLEDGED";
+                        openIncident.AcknowledgedAt = now;
+                        openIncident.ReactionTimeSeconds = Math.Max(0, (int)(now - openIncident.CreatedAt).TotalSeconds);
+                        openIncident.AckSource = ackSource;
+                        clearedIncidentId = openIncident.Id;
+                    }
+                }
 
                 var deviceState = await db.DeviceStates.SingleOrDefaultAsync(
                     state => state.DeviceId == response.DeviceId,
@@ -394,7 +413,6 @@ namespace ByggepladsSafety.Api.Controllers
                 StartedAt = startedAt,
                 EndedAt = endedAt,
                 DurationSeconds = durationSeconds,
-                ReactionTimeSeconds = durationSeconds,
                 AckSource = "AUTO_COOLDOWN"
             });
 
