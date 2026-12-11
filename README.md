@@ -52,6 +52,8 @@ H3-project/
 
 Brug `./docker-compose.dokploy.yml` fra `main`. Domænet peger på `web` på port 3000 med TLS ved Cloudflare. Nginx videresender både PWA, dashboard, API og SignalR til ASP.NET Core på det private net. Ingen værtsporte skal åbnes.
 
+Websiderne omdirigerer HTTP til HTTPS. De to signerede Arduino-kald understøtter fortsat HTTP af hensyn til den nuværende firmware. HMAC beskytter mod ændringer, men krypterer ikke indholdet.
+
 - Angiv et ledigt privat subnet i `DANGERZONE_SUBNET` (fx et /28). Kun `web` er også på `dokploy-network`.
 - Behold `POSTGRES_USER`, `POSTGRES_PASSWORD` og `POSTGRES_DB` for den tilknyttede volumen. Standardnavnet er `byggeplads-postgres-data`. Brug et særskilt `POSTGRES_VOLUME` til andre miljøer.
 - Sæt `ConnectionStrings__SafetyDb` til `Host=postgres;Database=<databasenavn>;Username=safety_app;Password=<særskilt adgangskode>`. Engangsjobbet `migrate` anvender EF-migreringer og rettigheder fra `incident-append-only.sql`, før API'et starter. Kun databasen og migreringsjobbet får administratorens adgangskode.
