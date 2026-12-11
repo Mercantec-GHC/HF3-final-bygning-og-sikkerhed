@@ -16,6 +16,12 @@ if (string.IsNullOrWhiteSpace(connectionString))
         "ConnectionStrings:SafetyDb is not configured. Set it with user secrets, an environment variable, or appsettings.Local.json.");
 }
 
+if (args is ["--migrate"])
+{
+    await DatabaseSetup.MigrateAsync(connectionString, builder.Configuration);
+    return;
+}
+
 var requireHmac = builder.Configuration.GetValue<bool?>("Security:RequireHmac")
     ?? !builder.Environment.IsDevelopment();
 var operatorApiKey = builder.Configuration["Security:OperatorApiKey"];
@@ -103,6 +109,10 @@ app.UseMiddleware<HmacAuthenticationMiddleware>();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
+app.MapGet("/healthz", async (AppDbContext db, CancellationToken cancellationToken) =>
+    await db.Database.CanConnectAsync(cancellationToken)
+        ? Results.Ok()
+        : Results.StatusCode(StatusCodes.Status503ServiceUnavailable));
 app.MapControllers();
 app.MapHub<ByggepladsSafety.Api.Hubs.SafetyHub>("/hubs/safety");
 

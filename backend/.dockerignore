@@ -1,0 +1,14 @@
+**
+!src/
+!src/ByggepladsSafety.Api/
+!src/ByggepladsSafety.Api/**
+!scripts/
+!scripts/incident-append-only.sql
+**/bin/
+**/obj/
+**/out/
+**/.env*
+**/appsettings*.json
+**/*.pfx
+**/*.pem
+**/*.key

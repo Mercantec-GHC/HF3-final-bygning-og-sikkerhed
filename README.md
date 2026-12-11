@@ -11,7 +11,8 @@ Udviklet af **Oleh & Roman** (`Person A`: Hardware & Embedded C++ | `Person B`: 
 H3-project/
 ├── AGENTS.md                        # AI-agent regler, API-kontrakt og MoSCoW-scope
 ├── README.md                        # Projektoversigt og mappestruktur
-├── docker-compose.yml               # PostgreSQL 16 database-container
+├── docker-compose.yml               # PostgreSQL 16 til lokal udvikling
+├── docker-compose.dokploy.yml       # Web, API, migrering og privat PostgreSQL
 ├── docs/                            # Projekt- og arkitekturdokumentation
 │   ├── architecture.md              # Systemarkitektur, Mermaid-diagrammer, DB-model & DoD
 │   ├── plan-person-a.md             # Dag-for-dag arbejdsplan for Person A (Hardware & C++)
@@ -46,6 +47,18 @@ H3-project/
 ```
 
 ---
+
+## Drift på Dokploy
+
+Brug `./docker-compose.dokploy.yml` fra `main`. Domænet peger på `web` på port 3000 med TLS ved Cloudflare. Nginx videresender både PWA, dashboard, API og SignalR til ASP.NET Core på det private net. Ingen værtsporte skal åbnes.
+
+- Angiv et ledigt privat subnet i `DANGERZONE_SUBNET` (fx et /28). Kun `web` er også på `dokploy-network`.
+- Behold `POSTGRES_USER`, `POSTGRES_PASSWORD` og `POSTGRES_DB` for den tilknyttede volumen. Standardnavnet er `byggeplads-postgres-data`. Brug et særskilt `POSTGRES_VOLUME` til andre miljøer.
+- Sæt `ConnectionStrings__SafetyDb` til `Host=postgres;Database=<databasenavn>;Username=safety_app;Password=<særskilt adgangskode>`. Engangsjobbet `migrate` anvender EF-migreringer og rettigheder fra `incident-append-only.sql`, før API'et starter. Kun databasen og migreringsjobbet får administratorens adgangskode.
+- Brug uafhængige, hemmelige værdier til `Security__OperatorApiKey`, `Security__HmacSharedSecret` og `Security__TotpSeed`. Brug operatørnøglen på `/dashboard.html`. Enhedernes lokale konfiguration skal matche de to sidstnævnte værdier. Eksempelværdier i repoet er offentlige.
+- Web Push bruger `WebPush__Subject`, `WebPush__PublicKey` og `WebPush__PrivateKey`. Bevar nøgleparret ved genudrulning.
+
+Kontrollér efter deploy, at `migrate` er afsluttet med kode 0, at `/healthz` og `/api/incidents` svarer med HTTP 200, og at forsiden viser “Forbundet”.
 
 ## Lokal backend-konfiguration
 
