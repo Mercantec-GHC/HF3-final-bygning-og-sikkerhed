@@ -84,13 +84,13 @@ public sealed class WebPushNotificationService
             ? "Advarsel: stærk vind over 15 m/s. Følg byggepladsens sikkerhedsinstrukser."
             : string.IsNullOrWhiteSpace(alarm.WorkerName)
                 ? "Fare registreret. Forlad farezonen."
-                : $"{alarm.WorkerName}: Fare registreret i zone ({alarm.BeaconId ?? alarm.DeviceId}). Forlad farezonen.";
+                : $"{alarm.WorkerName} ({alarm.HelmetName ?? alarm.DeviceId}): Fare registreret! Forlad farezonen.";
         var payload = JsonSerializer.Serialize(new AlarmPushPayload(
             alarm.IncidentId,
             alarm.EventType,
             alarm.DeviceId,
             alarm.BleUuid,
-            alarm.BeaconId,
+            alarm.HelmetName,
             alarm.WorkerName,
             body,
             "/"), PayloadJsonOptions);
@@ -190,7 +190,7 @@ public sealed class WebPushNotificationService
         string EventType,
         string DeviceId,
         string? BleUuid,
-        string? BeaconId,
+        string? HelmetName,
         string? WorkerName,
         string Body,
         string Url);

@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using ByggepladsSafety.Api.Data;
 using ByggepladsSafety.Api.Models;
 using ByggepladsSafety.Api.Services;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
@@ -24,19 +25,31 @@ public sealed class ShiftsController : ControllerBase
     }
 
     [HttpGet("beacons")]
-    public async Task<ActionResult<IReadOnlyList<AvailableBeacon>>> GetAvailableBeacons(
+    public async Task<ActionResult<IReadOnlyList<AvailableHelmet>>> GetAvailableBeacons(
         CancellationToken cancellationToken)
     {
-        var beacons = await db.Workers
-            .Where(worker => !worker.Shifts.Any(shift => shift.CheckOutTime == null))
-            .OrderBy(worker => worker.FullName)
-            .Select(worker => new AvailableBeacon(
-                worker.FullName,
-                worker.BleBeaconUuid,
-                worker.BeaconId ?? worker.BleBeaconUuid))
+        var workers = await db.Workers
+            .AsNoTracking()
+            .Include(worker => worker.Shifts)
             .ToListAsync(cancellationToken);
 
-        return Ok(beacons);
+        var items = workers
+            .Select(worker =>
+            {
+                var helmetName = HelmetCatalog.GetDisplayName(worker.BleBeaconUuid);
+                var assignedName = HelmetCatalog.IsPlaceholderName(worker.FullName) ? null : worker.FullName;
+                var activeShift = worker.Shifts.FirstOrDefault(shift => shift.CheckOutTime == null);
+                return new AvailableHelmet(
+                    helmetName,
+                    assignedName ?? helmetName,
+                    worker.BleBeaconUuid,
+                    assignedName,
+                    activeShift is not null);
+            })
+            .OrderBy(item => item.HelmetName)
+            .ToList();
+
+        return Ok(items);
     }
 
     [HttpPost("checkin")]
@@ -48,126 +61,117 @@ public sealed class ShiftsController : ControllerBase
         var fullName = request.FullName?.Trim();
         if (string.IsNullOrWhiteSpace(fullName) || fullName.Length > 200)
         {
-            return BadRequest(new { message = "Enter a name of up to 200 characters." });
+            return BadRequest(new { message = "Indtast et navn på op til 200 tegn." });
         }
 
         if (!totpPinService.IsValid(request.Pin ?? string.Empty, DateTimeOffset.UtcNow))
         {
-            return Unauthorized(new { message = "The PIN is invalid or has expired. Use the current PIN shown at the gate." });
+            return Unauthorized(new { message = "PIN-koden er ugyldig eller udløbet. Brug den aktuelle PIN på skærmen ved porten." });
         }
 
         var subscriptionJson = SerializeSubscription(request.PushSubscription);
         if (request.PushSubscription is not null && subscriptionJson is null)
         {
-            return BadRequest(new { message = "The browser push subscription is invalid." });
+            return BadRequest(new { message = "Browserens push-abonnement er ugyldigt." });
         }
 
-        var requestedBeacon = string.IsNullOrWhiteSpace(request.BeaconId)
-            ? request.BleBeaconUuid?.Trim()
-            : request.BeaconId.Trim();
+        var allWorkers = await db.Workers
+            .Include(item => item.Shifts)
+            .ToListAsync(cancellationToken);
 
-        if (!string.IsNullOrWhiteSpace(requestedBeacon) && requestedBeacon.Length > 100)
+        var rawHelmetChoice = string.IsNullOrWhiteSpace(request.HelmetName)
+            ? request.BleBeaconUuid
+            : request.HelmetName;
+
+        string resolvedUuid;
+        if (!string.IsNullOrWhiteSpace(rawHelmetChoice))
         {
-            return BadRequest(new { message = "Beacon ID must be 100 characters or fewer." });
-        }
-
-        Worker? worker = null;
-        if (!string.IsNullOrWhiteSpace(requestedBeacon))
-        {
-            var normalizedInput = Guid.TryParse(requestedBeacon, out var parsedGuid)
-                ? parsedGuid.ToString("D")
-                : requestedBeacon;
-            var lowerInput = normalizedInput.ToLower();
-
-            worker = await db.Workers
-                .Include(item => item.Shifts)
-                .FirstOrDefaultAsync(
-                    item => (item.BeaconId != null && item.BeaconId.ToLower() == lowerInput)
-                        || item.BleBeaconUuid.ToLower() == lowerInput,
-                    cancellationToken);
-        }
-        else
-        {
-            var lowerName = fullName.ToLower();
-            worker = await db.Workers
-                .Include(item => item.Shifts)
-                .FirstOrDefaultAsync(
-                    item => item.FullName.ToLower() == lowerName,
-                    cancellationToken);
-        }
-
-        var resolvedBeaconId = !string.IsNullOrWhiteSpace(requestedBeacon)
-            ? (Guid.TryParse(requestedBeacon, out var reqGuid) ? reqGuid.ToString("D") : requestedBeacon)
-            : worker?.BeaconId ?? worker?.BleBeaconUuid;
-
-        if (string.IsNullOrWhiteSpace(resolvedBeaconId))
-        {
-            return BadRequest(new { message = "Select or enter a BLE Beacon ID (for example WORKER-01) or tag UUID." });
-        }
-
-        var resolvedLower = resolvedBeaconId.ToLower();
-        // Copy to a plain local: EF cannot safely evaluate worker.Id when worker is null.
-        var currentWorkerId = worker?.Id ?? Guid.Empty;
-        var otherActiveShiftExists = await db.Shifts
-            .AnyAsync(
-                shift => shift.CheckOutTime == null
-                    && shift.WorkerId != currentWorkerId
-                    && ((shift.BeaconId != null && shift.BeaconId.ToLower() == resolvedLower)
-                        || (shift.Worker.BeaconId != null && shift.Worker.BeaconId.ToLower() == resolvedLower)
-                        || shift.Worker.BleBeaconUuid.ToLower() == resolvedLower),
-                cancellationToken);
-
-        if (otherActiveShiftExists)
-        {
-            return Conflict(new { message = "This BLE beacon is already checked in on another active shift." });
-        }
-
-        var now = DateTimeOffset.UtcNow;
-        if (worker is not null)
-        {
-            var openShifts = worker.Shifts.Where(shift => shift.CheckOutTime is null).ToList();
-            if (openShifts.Count > 0)
+            if (!HelmetCatalog.TryResolveUuid(rawHelmetChoice, out resolvedUuid))
             {
-                if (!string.Equals(worker.FullName, fullName, StringComparison.OrdinalIgnoreCase))
-                {
-                    return Conflict(new { message = "This BLE beacon is already checked in." });
-                }
-
-                // Close the worker's previous open shift when re-checking in from the same QR flow.
-                foreach (var openShift in openShifts)
-                {
-                    openShift.CheckOutTime = now;
-                    openShift.IsOnline = false;
-                }
+                return BadRequest(new { message = "Vælg en gyldig hjelm fra listen (Hjelm 1, Hjelm 2 eller Hjelm 3)." });
             }
         }
         else
         {
+            // Auto-pick: 1) helmet previously used by this worker if available or theirs, else 2) first free helmet
+            var matchingWorker = allWorkers.FirstOrDefault(w =>
+                string.Equals(w.FullName, fullName, StringComparison.OrdinalIgnoreCase)
+                && (!w.Shifts.Any(s => s.CheckOutTime == null)
+                    || string.Equals(w.FullName, fullName, StringComparison.OrdinalIgnoreCase)));
+
+            var firstFree = allWorkers
+                .OrderBy(w => HelmetCatalog.GetDisplayName(w.BleBeaconUuid))
+                .FirstOrDefault(w => !w.Shifts.Any(s => s.CheckOutTime == null));
+
+            var chosen = matchingWorker ?? firstFree;
+            if (chosen is null)
+            {
+                return Conflict(new { message = "Alle hjelme er i brug lige nu. Afslut en aktiv vagt først." });
+            }
+
+            resolvedUuid = chosen.BleBeaconUuid;
+        }
+
+        var worker = allWorkers.SingleOrDefault(item =>
+            string.Equals(item.BleBeaconUuid, resolvedUuid, StringComparison.OrdinalIgnoreCase));
+
+        var openShifts = worker?.Shifts.Where(shift => shift.CheckOutTime is null).ToList() ?? [];
+        if (openShifts.Count > 0 && worker is not null)
+        {
+            if (!string.Equals(worker.FullName, fullName, StringComparison.OrdinalIgnoreCase))
+            {
+                var helmetLabel = HelmetCatalog.GetDisplayName(resolvedUuid);
+                return Conflict(new { message = $"{helmetLabel} bruges allerede af {worker.FullName}. Vælg en ledig hjelm eller afslut vagten først." });
+            }
+
+            // Same worker re-logging in: reuse their active shift and refresh push subscription.
+            var activeShift = openShifts.OrderByDescending(s => s.CheckInTime).First();
+            activeShift.LastHeartbeat = DateTimeOffset.UtcNow;
+            activeShift.IsOnline = true;
+            if (subscriptionJson is not null)
+            {
+                worker.PushSubscriptionJson = subscriptionJson;
+            }
+            await db.SaveChangesAsync(cancellationToken);
+
+            var existingBreaches = await db.Incidents.CountAsync(
+                incident => incident.WorkerId == worker.Id
+                    && incident.EventType == "CRANE_RADAR"
+                    && incident.CreatedAt >= activeShift.CheckInTime,
+                cancellationToken);
+
+            return Ok(new CheckInResponse(
+                worker.Id,
+                worker.FullName,
+                HelmetCatalog.GetDisplayName(worker.BleBeaconUuid),
+                worker.BleBeaconUuid,
+                activeShift.Id,
+                activeShift.CheckInTime,
+                worker.PushSubscriptionJson is not null,
+                existingBreaches));
+        }
+
+        if (worker is null)
+        {
             worker = new Worker
             {
                 Id = Guid.NewGuid(),
-                BleBeaconUuid = resolvedBeaconId
+                BleBeaconUuid = resolvedUuid
             };
             db.Workers.Add(worker);
         }
 
         worker.FullName = fullName;
-        worker.BeaconId = resolvedBeaconId;
-        if (string.IsNullOrWhiteSpace(worker.BleBeaconUuid))
-        {
-            worker.BleBeaconUuid = resolvedBeaconId;
-        }
-
         if (subscriptionJson is not null)
         {
             worker.PushSubscriptionJson = subscriptionJson;
         }
 
+        var now = DateTimeOffset.UtcNow;
         var shift = new Shift
         {
             Id = Guid.NewGuid(),
             Worker = worker,
-            BeaconId = resolvedBeaconId,
             CheckInTime = now,
             LastHeartbeat = now,
             IsOnline = true
@@ -178,13 +182,15 @@ public sealed class ShiftsController : ControllerBase
         return Ok(new CheckInResponse(
             worker.Id,
             worker.FullName,
-            shift.Id,
-            shift.BeaconId,
+            HelmetCatalog.GetDisplayName(worker.BleBeaconUuid),
             worker.BleBeaconUuid,
+            shift.Id,
             shift.CheckInTime,
-            worker.PushSubscriptionJson is not null));
+            worker.PushSubscriptionJson is not null,
+            0));
     }
 
+    [Authorize(Policy = "WorkerOrOperator")]
     [HttpPost("{shiftId:guid}/checkout")]
     public async Task<IActionResult> CheckOut(
         Guid shiftId,
@@ -262,7 +268,7 @@ public sealed record CheckInRequest(
     string? FullName,
     string? Pin,
     string? BleBeaconUuid,
-    string? BeaconId,
+    string? HelmetName,
     BrowserPushSubscriptionRequest? PushSubscription);
 
 public sealed record BrowserPushSubscriptionRequest(
@@ -273,13 +279,19 @@ public sealed record BrowserPushSubscriptionKeysRequest(
     [property: JsonPropertyName("p256dh")] string? P256Dh,
     [property: JsonPropertyName("auth")] string? Auth);
 
-public sealed record AvailableBeacon(string FullName, string BleBeaconUuid, string? BeaconId);
+public sealed record AvailableHelmet(
+    string HelmetName,
+    string FullName,
+    string BleBeaconUuid,
+    string? AssignedWorkerName,
+    bool IsOccupied);
 
 public sealed record CheckInResponse(
     Guid WorkerId,
     string FullName,
-    Guid ShiftId,
-    string? BeaconId,
+    string HelmetName,
     string BleBeaconUuid,
+    Guid ShiftId,
     DateTimeOffset CheckInTime,
-    bool PushEnabled);
+    bool PushEnabled,
+    int ShiftBreachCount);

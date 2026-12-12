@@ -5,6 +5,7 @@
     const message = document.getElementById("status-message");
     const details = document.getElementById("alarm-details");
     const acknowledgeButton = document.getElementById("acknowledge-button");
+    const checkoutButton = document.getElementById("checkout-button");
     const connectionStatus = document.getElementById("connection-status");
     const checkInForm = document.getElementById("check-in-form");
     const checkInPanel = document.getElementById("check-in-panel");
@@ -12,17 +13,19 @@
     const checkInStatus = document.getElementById("check-in-status");
     const pushStatus = document.getElementById("push-status");
     const workerNameInput = document.getElementById("worker-name");
-    const beaconInput = document.getElementById("beacon-uuid");
-    const beaconOptions = document.getElementById("available-beacons");
+    const helmetSelect = document.getElementById("helmet-select");
     const pushCheckbox = document.getElementById("enable-push");
-    const checkoutButton = document.getElementById("checkout-button");
 
     let activeIncidentId = null;
     let checkedInPin = null;
     let activeShiftId = localStorage.getItem("activeShiftId") || null;
-    let activeBeaconId = localStorage.getItem("activeBeaconId") || null;
+    let activeHelmetName = localStorage.getItem("activeHelmetName") || null;
+    let activeBleUuid = localStorage.getItem("activeBleUuid") || null;
+    let shiftBreachCount = Number(localStorage.getItem("shiftBreachCount") || "0");
     let hasCheckedIn = Boolean(activeShiftId);
-    let knownWorkers = [];
+    let helmets = [];
+    let userManuallyPickedHelmet = false;
+
     let alarmAudioContext = null;
     let alarmOscillator = null;
     let alarmGain = null;
@@ -36,7 +39,7 @@
         : Promise.resolve(null);
 
     if (!window.isSecureContext) {
-        if (pushStatus) pushStatus.textContent = "Push недоступен по HTTP";
+        if (pushStatus) pushStatus.textContent = "Push недоступен по HTTP (kun HTTPS)";
         pushCheckbox.checked = false;
         pushCheckbox.disabled = true;
     }
@@ -92,19 +95,30 @@
         if ("vibrate" in navigator) navigator.vibrate(0);
     }
 
+    function renderShiftDetails(extraNote = "") {
+        if (!hasCheckedIn) return extraNote;
+        const parts = [];
+        if (activeHelmetName) parts.push(`Aktiv hjelm: ${activeHelmetName}`);
+        parts.push(`Overtrædelser i vagt: ${shiftBreachCount}`);
+        if (extraNote) parts.push(extraNote);
+        return parts.join(" · ");
+    }
+
     function showSafeState(source = "") {
         stopAlarmAudio();
         screen.className = "safe";
         screen.setAttribute("aria-label", "Alt er sikkert");
         icon.textContent = "✓";
-        title.textContent = hasCheckedIn ? "Du er checket ind" : "Alt er sikkert";
         const savedName = localStorage.getItem("activeWorkerName");
-        message.textContent = source === ""
-            ? (hasCheckedIn && savedName ? `Velkommen, ${savedName}` : "Ingen aktive alarmer")
-            : `Alarm afsluttet (${source})`;
-        details.textContent = hasCheckedIn && activeBeaconId
-            ? `Beacon ID: ${activeBeaconId}`
-            : "";
+        title.textContent = hasCheckedIn ? "Du er checket ind" : "Alt er sikkert";
+        if (source === "AUTO_CLEAR") {
+            message.textContent = "Du har forladt farezonen – alarm stoppet automatisk";
+        } else if (source !== "") {
+            message.textContent = `Alarm kvitteret (${source})`;
+        } else {
+            message.textContent = hasCheckedIn && savedName ? `Velkommen, ${savedName}` : "Ingen aktive alarmer";
+        }
+        details.textContent = renderShiftDetails();
         acknowledgeButton.hidden = true;
         checkoutButton.hidden = !hasCheckedIn;
         checkInPanel.hidden = hasCheckedIn;
@@ -112,10 +126,14 @@
     }
 
     function showAlarm(notification) {
-        const targetBeacon = notification.beaconId || notification.bleUuid;
-        if (hasCheckedIn && activeBeaconId && targetBeacon
-            && targetBeacon.toLowerCase() !== activeBeaconId.toLowerCase()) {
+        if (hasCheckedIn && activeBleUuid && notification.bleUuid
+            && notification.bleUuid.toLowerCase() !== activeBleUuid.toLowerCase()) {
             return;
+        }
+
+        if (typeof notification.shiftBreachCount === "number") {
+            shiftBreachCount = notification.shiftBreachCount;
+            localStorage.setItem("shiftBreachCount", String(shiftBreachCount));
         }
 
         screen.className = "alarm";
@@ -125,18 +143,18 @@
         if ("vibrate" in navigator) navigator.vibrate([500, 200, 500, 200, 1000]);
         screen.setAttribute("aria-label", "Aktiv alarm");
         icon.textContent = "!";
-        title.textContent = "ALARM";
+        title.textContent = "FAREZONE!";
         message.textContent = notification.workerName
-            ? `${notification.workerName} – ${notification.eventType || "Fare registreret"}`
+            ? `${notification.workerName} (${notification.helmetName || activeHelmetName || "Hjelm"})`
             : (notification.eventType || "Fare registreret");
 
-        const values = [notification.deviceId, targetBeacon].filter(Boolean);
-        details.textContent = values.length > 0 ? `Enhed: ${values.join(" · ")}` : "Forlad farezonen og kvitter, når du er i sikkerhed.";
-        acknowledgeButton.hidden = notification.eventType === "BREACH_START";
+        const breachInfo = typeof notification.shiftBreachCount === "number"
+            ? `Overtrædelse #${notification.shiftBreachCount} i denne vagt · Forlad zonen for at stoppe alarmen.`
+            : "Forlad farezonen med det samme.";
+        details.textContent = breachInfo;
+        acknowledgeButton.hidden = false;
         activeIncidentId = notification.incidentId || null;
-        if (!acknowledgeButton.hidden) {
-            acknowledgeButton.focus({ preventScroll: true });
-        }
+        acknowledgeButton.focus({ preventScroll: true });
     }
 
     function base64UrlToBytes(value) {
@@ -150,27 +168,27 @@
             return { subscription: null, status: "Push недоступен по HTTP" };
         }
         if (!pushCheckbox.checked) {
-            return { subscription: null, status: "Push slået fra af bruger." };
+            return { subscription: null, status: "" };
         }
         if (!("Notification" in window) || !navigator.serviceWorker || !("PushManager" in window)) {
-            return { subscription: null, status: "Push understøttes ikke af denne browser." };
+            return { subscription: null, status: "Push understøttes ikke i denne browser." };
         }
 
         try {
             let permission = Notification.permission;
             if (permission === "default") permission = await Notification.requestPermission();
             if (permission !== "granted") {
-                return { subscription: null, status: "Push-tilladelse ikke givet; fortsætter uden push." };
+                return { subscription: null, status: "Push-tilladelse afvist (fortsætter uden push)." };
             }
 
             const keyResponse = await fetch("/api/push/public-key");
             if (!keyResponse.ok) {
-                return { subscription: null, status: `Push-nøgle ikke konfigureret (${keyResponse.status}); fortsætter uden push.` };
+                return { subscription: null, status: "VAPID push-nøgle mangler på serveren (fortsætter uden push)." };
             }
             const { publicKey } = await keyResponse.json();
             const registration = await serviceWorkerReady;
             if (!registration) {
-                return { subscription: null, status: "Service Worker kunne ikke startes; fortsætter uden push." };
+                return { subscription: null, status: "Service Worker ikke klar (fortsætter uden push)." };
             }
 
             let subscription = await registration.pushManager.getSubscription();
@@ -183,24 +201,58 @@
             return { subscription: subscription.toJSON(), status: "" };
         } catch (error) {
             console.error("Push subscription could not be created", error);
-            return { subscription: null, status: error.message || "Push kunne ikke aktiveres; fortsætter uden push." };
+            return { subscription: null, status: "Push kunne ikke aktiveres (fortsætter uden push)." };
         }
     }
 
-    async function loadAvailableBeacons() {
+    function suggestHelmetForName(enteredName) {
+        if (helmets.length === 0) return;
+        const normalized = enteredName.trim().toLowerCase();
+
+        // 1. Exact or prefix match with worker who previously used a helmet (if free or owned by same worker)
+        if (normalized.length >= 2) {
+            const personalHelmet = helmets.find(h =>
+                h.assignedWorkerName
+                && (h.assignedWorkerName.toLowerCase() === normalized
+                    || h.assignedWorkerName.toLowerCase().startsWith(normalized))
+                && (!h.isOccupied || h.assignedWorkerName.toLowerCase() === normalized));
+
+            if (personalHelmet) {
+                helmetSelect.value = personalHelmet.helmetName;
+                checkInStatus.textContent = `Foreslået til dig: ${personalHelmet.helmetName}`;
+                return;
+            }
+        }
+
+        // 2. Otherwise suggest the first available free helmet
+        if (!userManuallyPickedHelmet) {
+            const freeHelmet = helmets.find(h => !h.isOccupied);
+            if (freeHelmet) {
+                helmetSelect.value = freeHelmet.helmetName;
+            }
+        }
+    }
+
+    async function loadAvailableHelmets() {
         try {
             const response = await fetch("/api/shifts/beacons");
-            if (!response.ok) throw new Error(`BLE-beacons kunne ikke indlæses (${response.status}).`);
-            const beacons = await response.json();
-            knownWorkers = beacons;
-            beaconOptions.replaceChildren(...beacons.map(beacon => {
-                const option = document.createElement("option");
-                option.value = beacon.beaconId || beacon.bleBeaconUuid;
-                option.label = beacon.fullName;
-                return option;
-            }));
-            if (beacons.length === 0) {
-                checkInStatus.textContent = "Indtast BLE Beacon ID (f.eks. WORKER-01 fra nRF Connect).";
+            if (!response.ok) throw new Error(`Hjelme kunne ikke indlæses (${response.status}).`);
+            helmets = await response.json();
+
+            if (helmets.length > 0) {
+                helmetSelect.replaceChildren(...helmets.map(item => {
+                    const option = document.createElement("option");
+                    option.value = item.helmetName;
+                    if (item.isOccupied) {
+                        option.textContent = `${item.helmetName} — I brug (${item.assignedWorkerName || "aktiv"})`;
+                    } else if (item.assignedWorkerName) {
+                        option.textContent = `${item.helmetName} — Ledig (sidst: ${item.assignedWorkerName})`;
+                    } else {
+                        option.textContent = `${item.helmetName} — Ledig`;
+                    }
+                    return option;
+                }));
+                suggestHelmetForName(workerNameInput.value);
             }
         } catch (error) {
             checkInStatus.textContent = error.message;
@@ -217,21 +269,17 @@
         checkInStatus.textContent = "Checker ind…";
 
         const pushResult = await getPushSubscriptionSoft();
-        const pushSubscription = pushResult.subscription;
-        const pushWarning = pushResult.status;
 
         try {
             const values = new FormData(checkInForm);
-            const enteredBeacon = String(values.get("beaconId") || "").trim();
             const response = await fetch("/api/shifts/checkin", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     fullName: values.get("fullName"),
                     pin: values.get("pin"),
-                    beaconId: enteredBeacon || null,
-                    bleBeaconUuid: enteredBeacon || null,
-                    pushSubscription
+                    helmetName: values.get("helmetName"),
+                    pushSubscription: pushResult.subscription
                 })
             });
             const result = await response.json();
@@ -240,23 +288,23 @@
             hasCheckedIn = true;
             checkedInPin = String(values.get("pin") || "");
             activeShiftId = String(result.shiftId || "");
-            activeBeaconId = String(result.beaconId || result.bleBeaconUuid || enteredBeacon || "");
-            if (activeShiftId) {
-                localStorage.setItem("activeShiftId", activeShiftId);
-                localStorage.setItem("activeWorkerName", String(result.fullName || ""));
-                localStorage.setItem("activeBeaconId", activeBeaconId);
-            }
+            activeHelmetName = String(result.helmetName || values.get("helmetName") || "Hjelm 1");
+            activeBleUuid = String(result.bleBeaconUuid || "");
+            shiftBreachCount = Number(result.shiftBreachCount || 0);
+
+            localStorage.setItem("activeShiftId", activeShiftId);
+            localStorage.setItem("activeWorkerName", String(result.fullName || ""));
+            localStorage.setItem("activeHelmetName", activeHelmetName);
+            localStorage.setItem("activeBleUuid", activeBleUuid);
+            localStorage.setItem("shiftBreachCount", String(shiftBreachCount));
+
             checkInPanel.hidden = true;
             checkoutButton.hidden = false;
             title.textContent = "Du er checket ind";
             message.textContent = `Velkommen, ${result.fullName}`;
-            const pushSummary = pushWarning || (result.pushEnabled
-                ? "Pushalarmer er aktiveret på denne enhed."
-                : "Vagt startet uden pushalarmer.");
-            details.textContent = activeBeaconId
-                ? `Beacon: ${activeBeaconId} · ${pushSummary}`
-                : pushSummary;
-            if (pushStatus && pushWarning) pushStatus.textContent = pushWarning;
+            const pushInfo = pushResult.status || (result.pushEnabled ? "Push aktiv" : "");
+            details.textContent = renderShiftDetails(pushInfo);
+            if (pushStatus && pushResult.status) pushStatus.textContent = pushResult.status;
             checkInStatus.textContent = "";
             if ("vibrate" in navigator) navigator.vibrate(100);
         } catch (error) {
@@ -268,22 +316,34 @@
     }
 
     async function checkOut() {
-        if (!activeShiftId) return;
         checkoutButton.disabled = true;
         try {
-            await fetch(`/api/shifts/${encodeURIComponent(activeShiftId)}/checkout`, { method: "POST" });
+            if (activeShiftId) {
+                await fetch(`/api/shifts/${encodeURIComponent(activeShiftId)}/checkout`, {
+                    method: "POST",
+                    headers: {
+                        "X-Shift-Id": activeShiftId,
+                        "X-Worker-Pin": checkedInPin || ""
+                    }
+                });
+            }
         } catch (error) {
-            console.error("Check-out failed", error);
+            console.error("Check-out request failed", error);
         } finally {
             localStorage.removeItem("activeShiftId");
             localStorage.removeItem("activeWorkerName");
-            localStorage.removeItem("activeBeaconId");
+            localStorage.removeItem("activeHelmetName");
+            localStorage.removeItem("activeBleUuid");
+            localStorage.removeItem("shiftBreachCount");
             hasCheckedIn = false;
             activeShiftId = null;
-            activeBeaconId = null;
+            activeHelmetName = null;
+            activeBleUuid = null;
+            shiftBreachCount = 0;
+            userManuallyPickedHelmet = false;
             checkoutButton.disabled = false;
             showSafeState();
-            void loadAvailableBeacons();
+            void loadAvailableHelmets();
         }
     }
 
@@ -323,32 +383,30 @@
     checkoutButton.addEventListener("click", checkOut);
     checkInForm.addEventListener("submit", checkIn);
     workerNameInput.addEventListener("input", () => {
-        const enteredName = workerNameInput.value.trim().toLowerCase();
-        const match = knownWorkers.find(item => item.fullName.toLowerCase() === enteredName);
-        if (match && !beaconInput.value.trim()) {
-            beaconInput.value = match.beaconId || match.bleBeaconUuid || "";
-        }
+        suggestHelmetForName(workerNameInput.value);
     });
-    beaconInput.addEventListener("input", () => {
+    helmetSelect.addEventListener("change", () => {
+        userManuallyPickedHelmet = true;
         checkInStatus.textContent = "";
     });
-    loadAvailableBeacons();
+
+    void loadAvailableHelmets();
+
     if (hasCheckedIn) {
         checkInPanel.hidden = true;
         checkoutButton.hidden = false;
         const savedName = localStorage.getItem("activeWorkerName");
+        if (savedName) workerNameInput.value = savedName;
         title.textContent = "Du er checket ind";
         message.textContent = savedName ? `Velkommen, ${savedName}` : "Aktiv vagt registreret";
-        details.textContent = activeBeaconId
-            ? `Beacon: ${activeBeaconId}${!window.isSecureContext ? " · Push недоступен по HTTP" : ""}`
-            : (!window.isSecureContext ? "Push недоступен по HTTP" : "");
+        details.textContent = renderShiftDetails();
     }
 
     const isIosSafari = /iphone|ipad|ipod/i.test(navigator.userAgent)
         && /safari/i.test(navigator.userAgent)
         && !/crios|fxios|edgios/i.test(navigator.userAgent);
-    if (isIosSafari && !window.navigator.standalone) {
-        checkInStatus.textContent = "På iPhone: tryk Del → Føj til hjemmeskærm for hurtig adgang.";
+    if (isIosSafari && !window.navigator.standalone && !hasCheckedIn) {
+        checkInStatus.textContent = "På iPhone: tryk Del → Føj til hjemmeskærm for pushalarmer.";
     }
 
     const pushedAlarm = new URLSearchParams(window.location.search).get("push");
@@ -373,7 +431,13 @@
         .build();
 
     connection.on("TriggerAlarm", showAlarm);
-    connection.on("ClearAlarm", notification => showSafeState(notification?.source || "hardware"));
+    connection.on("ClearAlarm", notification => {
+        if (hasCheckedIn && activeBleUuid && notification?.bleUuid
+            && notification.bleUuid.toLowerCase() !== activeBleUuid.toLowerCase()) {
+            return;
+        }
+        showSafeState(notification?.source || "AUTO_CLEAR");
+    });
     connection.onreconnecting(() => setConnectionStatus("Forbindelse mistet – prøver igen…"));
     connection.onreconnected(async () => {
         setConnectionStatus("Forbundet");

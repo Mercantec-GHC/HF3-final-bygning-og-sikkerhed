@@ -41,7 +41,6 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 });
 builder.Services.Configure<WebPushOptions>(builder.Configuration.GetSection(WebPushOptions.SectionName));
 builder.Services.AddSingleton<PushServiceClient>();
-builder.Services.AddSingleton<ActiveBreachTracker>();
 builder.Services.AddScoped<WebPushNotificationService>();
 builder.Services.AddSingleton<TotpPinService>();
 builder.Services.AddHostedService<HeartbeatMonitorService>();
@@ -132,6 +131,7 @@ static async Task ApplyDatabaseMigrationsAsync(WebApplication app)
             await using var scope = app.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             await db.Database.MigrateAsync();
+            await HelmetCatalog.SeedAsync(db);
             return;
         }
         catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException && attempt < maxAttempts)

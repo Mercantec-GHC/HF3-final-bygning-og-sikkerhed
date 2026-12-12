@@ -13,7 +13,20 @@
 #endif
 
 MKRIoTCarrier carrier;
-WiFiClient wifiClient;
+WiFiClient plainClient;
+WiFiSSLClient sslClient;
+
+Client& activeHttpClient() {
+  return (SERVER_PORT == 443) ? (Client&)sslClient : (Client&)plainClient;
+}
+
+void formatHostHeader(char* buffer, size_t bufferSize) {
+  if (SERVER_PORT == 443 || SERVER_PORT == 80) {
+    snprintf(buffer, bufferSize, "Host: %s", SERVER_HOST);
+  } else {
+    snprintf(buffer, bufferSize, "Host: %s:%d", SERVER_HOST, SERVER_PORT);
+  }
+}
 
 // Timers for millis() so we never freeze the board with delay()
 unsigned long lastWifiAttemptTime = 0;
@@ -185,6 +198,11 @@ bool sendGateEvent(const char* eventType, bool includeClimate, float tempC, floa
   char jsonBody[256];
   size_t bodyLen = serializeJson(doc, jsonBody, sizeof(jsonBody));
 
+  // Pause Watchdog for the entire HTTP/HTTPS transaction (TLS handshake on port 443 can take ~2s)
+  if (wdtEnabled) {
+    Watchdog.disable();
+  }
+
   // Sign "DeviceId:Timestamp:RawJsonBody" with HMAC-SHA256 so backend knows it's authentic
   unsigned long timestamp = WiFi.getTime();
   if (timestamp == 0) {
@@ -193,61 +211,58 @@ bool sendGateEvent(const char* eventType, bool includeClimate, float tempC, floa
   char signatureHex[65];
   SafetyCrypto::signTelemetryRequest(SHARED_SECRET_KEY, DEVICE_ID_GATE, timestamp, jsonBody, signatureHex);
 
-  // Pause Watchdog during TCP connect so an unreachable backend doesn't cause a reboot loop
-  if (wdtEnabled) {
-    Watchdog.disable();
-  }
-  wifiClient.stop();
-  bool connected = wifiClient.connect(SERVER_HOST, SERVER_PORT);
-  if (wdtEnabled) {
-    Watchdog.enable(WATCHDOG_TIMEOUT_MS);
-  }
+  Client& client = activeHttpClient();
+  client.stop();
+  bool connected = client.connect(SERVER_HOST, SERVER_PORT);
   if (!connected) {
     backendRetryAfter = millis() + BACKEND_OFFLINE_BACKOFF_MS;
     Serial.println("ERROR: Gate Node could not connect to C# backend (pausing HTTP retries for 30s)!");
+    if (wdtEnabled) {
+      Watchdog.enable(WATCHDOG_TIMEOUT_MS);
+    }
     return false;
   }
   backendRetryAfter = 0;
-  Watchdog.reset();
 
   char hostHeader[96];
   char timestampHeader[40];
   char contentLengthHeader[48];
-  snprintf(hostHeader, sizeof(hostHeader), "Host: %s:%d", SERVER_HOST, SERVER_PORT);
+  formatHostHeader(hostHeader, sizeof(hostHeader));
   snprintf(timestampHeader, sizeof(timestampHeader), "X-Timestamp: %lu", timestamp);
   snprintf(contentLengthHeader, sizeof(contentLengthHeader), "Content-Length: %u", (unsigned int)bodyLen);
 
-  wifiClient.print("POST ");
-  wifiClient.print(API_PATH_TELEMETRY);
-  wifiClient.println(" HTTP/1.1");
-  wifiClient.println(hostHeader);
-  wifiClient.print("X-Device-Id: ");
-  wifiClient.println(DEVICE_ID_GATE);
-  wifiClient.println(timestampHeader);
-  wifiClient.print("X-Signature: ");
-  wifiClient.println(signatureHex);
-  wifiClient.println("Content-Type: application/json");
-  wifiClient.println(contentLengthHeader);
-  wifiClient.println("Connection: close");
-  wifiClient.println();
-  wifiClient.print(jsonBody); // Use print (not println) so byte count matches Content-Length
+  client.print("POST ");
+  client.print(API_PATH_TELEMETRY);
+  client.println(" HTTP/1.1");
+  client.println(hostHeader);
+  client.print("X-Device-Id: ");
+  client.println(DEVICE_ID_GATE);
+  client.println(timestampHeader);
+  client.print("X-Signature: ");
+  client.println(signatureHex);
+  client.println("Content-Type: application/json");
+  client.println(contentLengthHeader);
+  client.println("Connection: close");
+  client.println();
+  client.print(jsonBody); // Use print (not println) so byte count matches Content-Length
 
-  // Wait up to 1.5s for HTTP status line without blocking forever
+  // Wait up to 2s for HTTP status line without blocking forever
   unsigned long waitStart = millis();
-  while (wifiClient.connected() && !wifiClient.available() && (millis() - waitStart < 1500)) {
-    Watchdog.reset();
+  while (client.connected() && !client.available() && (millis() - waitStart < 2000)) {
   }
 
-  if (wifiClient.available()) {
+  if (client.available()) {
     char statusLine[64];
-    size_t len = wifiClient.readBytesUntil('\n', statusLine, sizeof(statusLine) - 1);
+    size_t len = client.readBytesUntil('\n', statusLine, sizeof(statusLine) - 1);
     statusLine[len] = '\0';
     Serial.print("HTTP response: ");
     Serial.println(statusLine);
   }
 
-  wifiClient.stop();
-  Watchdog.reset();
+  client.stop();
+  if (wdtEnabled) {
+    Watchdog.enable(WATCHDOG_TIMEOUT_MS);
+  }
   return true;
 }
 

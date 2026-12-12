@@ -27,14 +27,11 @@ public sealed record AlarmNotification(
     double? Humidity,
     DateTimeOffset CreatedAt,
     string? WorkerName = null,
-    string? BeaconId = null,
-    string? Status = null);
+    string? HelmetName = null,
+    int? ShiftBreachCount = null);
 
 public sealed record AlarmClearedNotification(
     Guid? IncidentId,
     string Source,
     DateTimeOffset ClearedAt,
-    string? DeviceId = null,
-    string? BeaconId = null,
-    string? WorkerName = null,
-    int? DurationSeconds = null);
+    string? BleUuid = null);
