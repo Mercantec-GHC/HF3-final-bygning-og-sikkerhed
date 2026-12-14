@@ -42,7 +42,7 @@ public sealed class OperatorKeyAuthenticationHandler : AuthenticationHandler<Aut
             }
         }
 
-        if (Request.Path.StartsWithSegments("/api/incidents")
+        if ((Request.Path.StartsWithSegments("/api/incidents") || Request.Path.StartsWithSegments("/api/shifts"))
             && Request.Method.Equals(HttpMethods.Post, StringComparison.OrdinalIgnoreCase))
         {
             if (Request.Headers.TryGetValue("X-Worker-Pin", out var workerPins)

@@ -9,7 +9,7 @@
         :root { color: #16202a; background: #f3f5f7; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
         * { box-sizing: border-box; }
         body { margin: 0; }
-        main { margin: 0 auto; max-width: 1100px; padding: 2rem 1rem; }
+        main { margin: 0 auto; max-width: 1160px; padding: 2rem 1rem; }
         header { align-items: center; display: flex; flex-wrap: wrap; gap: 1rem; justify-content: space-between; margin-bottom: 1.5rem; }
         h1 { margin: 0; }
         h2 { font-size: 1.2rem; margin: 0; }
@@ -17,19 +17,23 @@
         .dashboard-section { margin: 1.5rem 0; }
         .section-heading { align-items: center; display: flex; flex-wrap: wrap; gap: .75rem; justify-content: space-between; margin-bottom: .75rem; }
         .table-container { background: #fff; border-radius: .75rem; box-shadow: 0 2px 12px #16202a18; overflow-x: auto; }
-        table { border-collapse: collapse; min-width: 720px; width: 100%; }
-        th, td { border-bottom: 1px solid #e5e9ec; padding: .8rem 1rem; text-align: left; vertical-align: top; }
+        table { border-collapse: collapse; min-width: 760px; width: 100%; }
+        th, td { border-bottom: 1px solid #e5e9ec; padding: .8rem 1rem; text-align: left; vertical-align: middle; }
         th { background: #eef1f3; font-size: .85rem; text-transform: uppercase; }
         tr:last-child td { border-bottom: 0; }
         .alarm { color: #a21924; font-weight: 700; }
         .acknowledged { color: #167c45; font-weight: 700; }
-        button { background: #b51f2a; border: 0; border-radius: .45rem; color: #fff; cursor: pointer; font: inherit; font-weight: 700; padding: .55rem .8rem; }
+        .badge-count { display: inline-block; min-width: 2rem; padding: .2rem .55rem; border-radius: 999px; text-align: center; font-weight: 700; }
+        .badge-count.zero { background: #e6f4ec; color: #167c45; }
+        .badge-count.hot { background: #fde8ea; color: #a21924; }
+        button { background: #b51f2a; border: 0; border-radius: .45rem; color: #fff; cursor: pointer; font: inherit; font-weight: 700; padding: .5rem .8rem; }
         button.secondary { background: #324454; }
+        button.small-btn { font-size: .85rem; padding: .35rem .65rem; }
         button:disabled { cursor: wait; opacity: .6; }
         .online { color: #167c45; font-weight: 700; }
-        .offline { color: #a21924; font-weight: 700; }
+        .offline { color: #53606b; font-weight: 600; }
+        .device-offline { color: #a21924; font-weight: 700; }
         .empty { color: #53606b; padding: 2rem; text-align: center; }
-        .error { color: #a21924; }
         .emergency-status { color: #a21924; font-weight: 700; min-height: 1.2rem; }
     </style>
 </head>
@@ -47,6 +51,7 @@
         </div>
     </header>
     <p id="emergency-status" class="emergency-status" role="status" aria-live="polite"></p>
+
     <section class="dashboard-section" aria-labelledby="devices-title">
         <div class="section-heading"><h2 id="devices-title">Enhedsstatus</h2></div>
         <div class="table-container">
@@ -56,15 +61,38 @@
             </table>
         </div>
     </section>
+
     <section class="dashboard-section" aria-labelledby="shifts-title">
-        <div class="section-heading"><h2 id="shifts-title">Aktive vagter</h2></div>
+        <div class="section-heading"><h2 id="shifts-title">Vagter &amp; Overtrædelser pr. vagt</h2></div>
         <div class="table-container">
             <table>
-                <thead><tr><th>Medarbejder</th><th>BLE-tag</th><th>Check ind</th><th>Status</th></tr></thead>
-                <tbody id="shift-rows"><tr><td class="empty" colspan="4">Indlæser vagter…</td></tr></tbody>
+                <thead><tr><th>Medarbejder</th><th>Hjelm</th><th>Overtrædelser i vagt</th><th>Check ind</th><th>Status</th><th>Handling</th></tr></thead>
+                <tbody id="shift-rows"><tr><td class="empty" colspan="6">Indlæser vagter…</td></tr></tbody>
             </table>
         </div>
     </section>
+
+    <section class="dashboard-section" aria-labelledby="incidents-title">
+        <div class="section-heading"><h2 id="incidents-title">Alarmoversigt</h2></div>
+        <div class="table-container" aria-label="Registrerede alarmer">
+        <table>
+            <thead>
+            <tr>
+                <th>Tidspunkt</th>
+                <th>Medarbejder</th>
+                <th>Hjelm</th>
+                <th>Type</th>
+                <th>Enhed</th>
+                <th>Status</th>
+                <th>Tid i zone / Reaktion</th>
+                <th>Handling</th>
+            </tr>
+            </thead>
+            <tbody id="incident-rows"><tr><td class="empty" colspan="8">Indlæser alarmer…</td></tr></tbody>
+        </table>
+        </div>
+    </section>
+
     <section class="dashboard-section" aria-labelledby="security-audit-title">
         <div class="section-heading"><h2 id="security-audit-title">Security Audit Log</h2></div>
         <div class="table-container" aria-label="Sikkerhedshændelser">
@@ -74,30 +102,12 @@
                 <th>Tidspunkt</th>
                 <th>Event</th>
                 <th>Enhed</th>
-                <th>BLE-tag</th>
+                <th>Hjelm / Tag</th>
                 <th>Status</th>
                 <th>Ack-kilde</th>
             </tr>
             </thead>
             <tbody id="security-audit-rows"><tr><td class="empty" colspan="6">Indlæser sikkerhedshændelser…</td></tr></tbody>
-        </table>
-        </div>
-    </section>
-    <section class="dashboard-section" aria-labelledby="incidents-title">
-        <div class="section-heading"><h2 id="incidents-title">Alarmoversigt</h2></div>
-        <div class="table-container" aria-label="Registrerede alarmer">
-        <table>
-            <thead>
-            <tr>
-                <th>Tidspunkt</th>
-                <th>Type</th>
-                <th>Enhed</th>
-                <th>Status</th>
-                <th>Reaktion</th>
-                <th>Handling</th>
-            </tr>
-            </thead>
-            <tbody id="incident-rows"><tr><td class="empty" colspan="6">Indlæser alarmer…</td></tr></tbody>
         </table>
         </div>
     </section>
@@ -115,6 +125,7 @@
     const keyButton = document.getElementById("key-button");
     const emergencyButton = document.getElementById("emergency-button");
     const incidents = new Map();
+
     let operatorKey = sessionStorage.getItem("operatorApiKey")
         || window.prompt("Indtast operator-nøgle:")
         || "";
@@ -136,18 +147,20 @@
     function renderIncidents() {
         const values = [...incidents.values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
         if (values.length === 0) {
-            incidentRows.innerHTML = '<tr><td class="empty" colspan="6">Ingen registrerede alarmer</td></tr>';
+            incidentRows.innerHTML = '<tr><td class="empty" colspan="8">Ingen registrerede alarmer</td></tr>';
             return;
         }
         incidentRows.innerHTML = values.map(incident => {
             const acknowledged = incident.status === "ACKNOWLEDGED";
             return `<tr>
                 <td>${escapeHtml(formatDate(incident.createdAt))}</td>
+                <td><strong>${escapeHtml(incident.workerName || "–")}</strong></td>
+                <td>${escapeHtml(incident.helmetName || "–")}</td>
                 <td>${escapeHtml(incident.eventType)}</td>
                 <td>${escapeHtml(incident.deviceId)}</td>
                 <td class="${acknowledged ? "acknowledged" : "alarm"}">${escapeHtml(incident.status)}</td>
-                <td>${incident.reactionTimeSeconds == null ? "–" : `${escapeHtml(incident.reactionTimeSeconds)} s`}</td>
-                <td>${acknowledged ? escapeHtml(incident.ackSource || "Kvitteret") : `<button type="button" data-ack="${escapeHtml(incident.id)}">Forstået</button>`}</td>
+                <td>${incident.reactionTimeSeconds == null ? "Aktiv nu…" : `${escapeHtml(incident.reactionTimeSeconds)} s`}</td>
+                <td>${acknowledged ? escapeHtml(incident.ackSource || "Kvitteret") : `<button class="small-btn" type="button" data-ack="${escapeHtml(incident.id)}">Forstået</button>`}</td>
             </tr>`;
         }).join("");
     }
@@ -173,7 +186,7 @@
             <td>${escapeHtml(formatDate(event.createdAt))}</td>
             <td class="${event.status === "ACKNOWLEDGED" ? "acknowledged" : "alarm"}">${escapeHtml(event.eventType)}</td>
             <td>${escapeHtml(event.deviceId)}</td>
-            <td>${escapeHtml(event.bleUuid || "–")}</td>
+            <td>${escapeHtml(event.helmetName && event.helmetName !== "–" ? event.helmetName : (event.bleUuid || "–"))}</td>
             <td>${escapeHtml(event.status)}</td>
             <td>${escapeHtml(event.ackSource || "–")}</td>
         </tr>`).join("");
@@ -189,7 +202,7 @@
         }
         deviceRows.innerHTML = devices.map(device => `<tr>
             <td>${escapeHtml(device.deviceId)}</td>
-            <td class="${device.isOnline ? "online" : "offline"}">${device.isOnline ? "ONLINE" : "RADAR OFFLINE"}</td>
+            <td class="${device.isOnline ? "online" : "device-offline"}">${device.isOnline ? "ONLINE" : "RADAR OFFLINE"}</td>
             <td>${escapeHtml(device.zoneState)}</td>
             <td class="${device.alarmActive ? "alarm" : "acknowledged"}">${device.alarmActive ? "AKTIV" : "Ingen"}</td>
             <td>${device.lastTemperature == null ? "–" : `${escapeHtml(device.lastTemperature)} °C`}</td>
@@ -203,14 +216,16 @@
         if (!response.ok) throw new Error(`Vagter: HTTP ${response.status}`);
         const shifts = await response.json();
         if (shifts.length === 0) {
-            shiftRows.innerHTML = '<tr><td class="empty" colspan="4">Ingen aktive vagter</td></tr>';
+            shiftRows.innerHTML = '<tr><td class="empty" colspan="6">Ingen aktive vagter</td></tr>';
             return;
         }
         shiftRows.innerHTML = shifts.map(shift => `<tr>
-            <td>${escapeHtml(shift.fullName)}</td>
-            <td>${escapeHtml(shift.bleBeaconUuid)}</td>
+            <td><strong>${escapeHtml(shift.fullName)}</strong></td>
+            <td>${escapeHtml(shift.helmetName || "–")}</td>
+            <td><span class="badge-count ${shift.breachCount > 0 ? "hot" : "zero"}">${escapeHtml(shift.breachCount)}</span></td>
             <td>${escapeHtml(formatDate(shift.checkInTime))}</td>
             <td class="${shift.isActive ? "online" : "offline"}">${shift.isActive ? "AKTIV" : "AFSLUTTET"}</td>
+            <td>${shift.isActive ? `<button class="secondary small-btn" type="button" data-checkout="${escapeHtml(shift.shiftId)}">Afslut vagt ✕</button>` : "–"}</td>
         </tr>`).join("");
     }
 
@@ -224,6 +239,23 @@
             status.textContent = `Opdateret ${new Date().toLocaleTimeString("da-DK")}`;
         }
     }
+
+    shiftRows.addEventListener("click", async event => {
+        const button = event.target.closest("button[data-checkout]");
+        if (!button) return;
+        button.disabled = true;
+        try {
+            const response = await fetch(`/api/shifts/${encodeURIComponent(button.dataset.checkout)}/checkout`, {
+                method: "POST",
+                headers: operatorHeaders()
+            });
+            if (!response.ok) throw new Error(`Kunne ikke afslutte vagt (${response.status})`);
+            await loadDashboard();
+        } catch (error) {
+            status.textContent = error.message;
+            button.disabled = false;
+        }
+    });
 
     incidentRows.addEventListener("click", async event => {
         const button = event.target.closest("button[data-ack]");
@@ -274,6 +306,8 @@
                 id: notification.incidentId,
                 eventType: notification.eventType,
                 deviceId: notification.deviceId,
+                helmetName: notification.helmetName || "–",
+                workerName: notification.workerName || "–",
                 status: "DETECTED",
                 createdAt: notification.createdAt,
                 reactionTimeSeconds: null,

@@ -25,6 +25,13 @@ public sealed record AlarmNotification(
     int? Rssi,
     double? Temperature,
     double? Humidity,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string? WorkerName = null,
+    string? HelmetName = null,
+    int? ShiftBreachCount = null);
 
-public sealed record AlarmClearedNotification(Guid? IncidentId, string Source, DateTimeOffset ClearedAt);
+public sealed record AlarmClearedNotification(
+    Guid? IncidentId,
+    string Source,
+    DateTimeOffset ClearedAt,
+    string? BleUuid = null);

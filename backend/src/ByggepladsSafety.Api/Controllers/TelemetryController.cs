@@ -1,10 +1,10 @@
-﻿using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using ByggepladsSafety.Api.Data;
-using ByggepladsSafety.Api.Models;
 using ByggepladsSafety.Api.Hubs;
+using ByggepladsSafety.Api.Models;
 using ByggepladsSafety.Api.Services;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
 
 namespace ByggepladsSafety.Api.Controllers
 {
@@ -41,21 +41,26 @@ namespace ByggepladsSafety.Api.Controllers
             }
 
             Guid? activeWorkerId = null;
+            string? activeWorkerName = null;
+            DateTimeOffset? activeShiftCheckIn = null;
+
             if (string.Equals(response.EventType, "CRANE_RADAR", StringComparison.OrdinalIgnoreCase))
             {
-                if (!Guid.TryParse(response.BleUuid, out var beaconId))
+                if (!HelmetCatalog.TryResolveUuid(response.BleUuid, out var resolvedUuid))
                 {
-                    return BadRequest(new { message = "CRANE_RADAR requires a valid BLE tag UUID." });
+                    return BadRequest(new { message = "CRANE_RADAR requires a valid BLE tag UUID or helmet name." });
                 }
 
-                response.BleUuid = beaconId.ToString("D");
-                activeWorkerId = await db.Workers
-                    .Where(worker => worker.BleBeaconUuid.ToLower() == response.BleUuid
-                        && worker.Shifts.Any(shift => shift.CheckOutTime == null))
-                    .Select(worker => (Guid?)worker.Id)
-                    .SingleOrDefaultAsync(cancellationToken);
+                response.BleUuid = resolvedUuid;
+                var activeShift = await db.Shifts
+                    .AsNoTracking()
+                    .Include(shift => shift.Worker)
+                    .Where(shift => shift.CheckOutTime == null
+                        && shift.Worker.BleBeaconUuid.ToLower() == response.BleUuid.ToLower())
+                    .OrderByDescending(shift => shift.CheckInTime)
+                    .FirstOrDefaultAsync(cancellationToken);
 
-                if (activeWorkerId is null)
+                if (activeShift is null)
                 {
                     var hasUnacknowledgedSpoof = await db.Incidents.AnyAsync(
                         incident => incident.DeviceId == response.DeviceId
@@ -71,35 +76,39 @@ namespace ByggepladsSafety.Api.Controllers
                         db.Incidents.Add(spoofIncident);
                     }
 
-                    var deviceState = await db.DeviceStates.SingleOrDefaultAsync(
-                        state => state.DeviceId == response.DeviceId,
+                    await UpsertDeviceStateAsync(
+                        response.DeviceId,
+                        deviceState =>
+                        {
+                            deviceState.AlarmActive = true;
+                            deviceState.PendingCommand = "NONE";
+                            deviceState.ZoneState = string.IsNullOrWhiteSpace(response.ZoneState)
+                                ? "ACTIVE"
+                                : response.ZoneState;
+                            deviceState.LastSeenAt = now;
+                            deviceState.IsOnline = true;
+                        },
                         cancellationToken);
-                    if (deviceState is null)
-                    {
-                        deviceState = new DeviceState { DeviceId = response.DeviceId };
-                        db.DeviceStates.Add(deviceState);
-                    }
-
-                    deviceState.AlarmActive = true;
-                    deviceState.PendingCommand = "NONE";
-                    deviceState.ZoneState = string.IsNullOrWhiteSpace(response.ZoneState)
-                        ? "ACTIVE"
-                        : response.ZoneState;
-                    deviceState.LastSeenAt = now;
-                    deviceState.IsOnline = true;
                     await db.SaveChangesAsync(cancellationToken);
                     if (spoofIncident is not null)
                     {
-                        await BroadcastAlarmAsync(spoofIncident, response, cancellationToken);
+                        await BroadcastAlarmAsync(spoofIncident, response, null, null, null, cancellationToken);
                     }
 
                     return Ok("SECURITY_SPOOF");
                 }
+
+                activeWorkerId = activeShift.WorkerId;
+                activeWorkerName = activeShift.Worker.FullName;
+                activeShiftCheckIn = activeShift.CheckInTime;
             }
 
-            if (string.Equals(response.EventType, "LOCAL_ACK", StringComparison.OrdinalIgnoreCase))
+            var isLocalAck = string.Equals(response.EventType, "LOCAL_ACK", StringComparison.OrdinalIgnoreCase);
+            var isAutoClear = string.Equals(response.EventType, "AUTO_CLEAR", StringComparison.OrdinalIgnoreCase);
+            if (isLocalAck || isAutoClear)
             {
                 var now = DateTimeOffset.UtcNow;
+                var ackSource = isAutoClear ? "AUTO_CLEAR" : "ARDUINO_BUTTON";
                 var incident = await db.Incidents
                     .Where(item => item.DeviceId == response.DeviceId && item.Status != "ACKNOWLEDGED")
                     .OrderByDescending(item => item.CreatedAt)
@@ -110,7 +119,7 @@ namespace ByggepladsSafety.Api.Controllers
                     incident.Status = "ACKNOWLEDGED";
                     incident.AcknowledgedAt = now;
                     incident.ReactionTimeSeconds = Math.Max(0, (int)(now - incident.CreatedAt).TotalSeconds);
-                    incident.AckSource = "ARDUINO_BUTTON";
+                    incident.AckSource = ackSource;
                 }
 
                 var deviceState = await db.DeviceStates.SingleOrDefaultAsync(
@@ -127,7 +136,7 @@ namespace ByggepladsSafety.Api.Controllers
                 await db.SaveChangesAsync(cancellationToken);
                 await hubContext.Clients.Group(SafetyHub.SafetyGroup).SendAsync(
                     "ClearAlarm",
-                    new AlarmClearedNotification(incident?.Id, "ARDUINO_BUTTON", now),
+                    new AlarmClearedNotification(incident?.Id, ackSource, now, incident?.BleUuid),
                     cancellationToken);
             }
             else if (string.Equals(response.EventType, "HEARTBEAT", StringComparison.OrdinalIgnoreCase))
@@ -191,38 +200,86 @@ namespace ByggepladsSafety.Api.Controllers
                 await db.SaveChangesAsync(cancellationToken);
                 if (highTemperatureIncident is not null)
                 {
-                    await BroadcastAlarmAsync(highTemperatureIncident, response, cancellationToken);
+                    await BroadcastAlarmAsync(highTemperatureIncident, response, null, null, null, cancellationToken);
                 }
             }
             else if (IsAlarmEvent(response.EventType))
             {
                 var now = DateTimeOffset.UtcNow;
-                var incident = CreateIncident(response, response.EventType, now, activeWorkerId);
-                db.Incidents.Add(incident);
-                var deviceState = await db.DeviceStates.SingleOrDefaultAsync(
-                    state => state.DeviceId == response.DeviceId,
-                    cancellationToken);
-                if (deviceState is null)
+
+                // Prevent duplicate rows if CRANE_RADAR is re-sent before the current alarm clears.
+                Incident? existingActive = null;
+                if (activeWorkerId is not null && string.Equals(response.EventType, "CRANE_RADAR", StringComparison.OrdinalIgnoreCase))
                 {
-                    deviceState = new DeviceState { DeviceId = response.DeviceId };
-                    db.DeviceStates.Add(deviceState);
+                    existingActive = await db.Incidents
+                        .Where(item => item.DeviceId == response.DeviceId
+                            && item.WorkerId == activeWorkerId
+                            && item.EventType == "CRANE_RADAR"
+                            && item.Status != "ACKNOWLEDGED")
+                        .OrderByDescending(item => item.CreatedAt)
+                        .FirstOrDefaultAsync(cancellationToken);
                 }
 
-                deviceState.AlarmActive = true;
-                deviceState.PendingCommand = "NONE";
-                deviceState.ZoneState = string.IsNullOrWhiteSpace(response.ZoneState)
-                    ? "ACTIVE"
-                    : response.ZoneState;
-                deviceState.LastTemperature = response.Temperature;
-                deviceState.LastHumidity = response.Humidity;
-                deviceState.LastSeenAt = now;
-                deviceState.IsOnline = true;
+                var incident = existingActive ?? CreateIncident(response, response.EventType, now, activeWorkerId);
+                if (existingActive is null)
+                {
+                    db.Incidents.Add(incident);
+                }
+
+                await UpsertDeviceStateAsync(
+                    response.DeviceId,
+                    deviceState =>
+                    {
+                        deviceState.AlarmActive = true;
+                        deviceState.PendingCommand = "NONE";
+                        deviceState.ZoneState = string.IsNullOrWhiteSpace(response.ZoneState)
+                            ? "ACTIVE"
+                            : response.ZoneState;
+                        deviceState.LastTemperature = response.Temperature;
+                        deviceState.LastHumidity = response.Humidity;
+                        deviceState.LastSeenAt = now;
+                        deviceState.IsOnline = true;
+                    },
+                    cancellationToken);
                 await db.SaveChangesAsync(cancellationToken);
 
-                await BroadcastAlarmAsync(incident, response, cancellationToken);
+                int? shiftBreachCount = null;
+                if (activeWorkerId is not null && activeShiftCheckIn is not null)
+                {
+                    shiftBreachCount = await db.Incidents.CountAsync(
+                        item => item.WorkerId == activeWorkerId
+                            && item.EventType == "CRANE_RADAR"
+                            && item.CreatedAt >= activeShiftCheckIn.Value,
+                        cancellationToken);
+                }
+
+                await BroadcastAlarmAsync(
+                    incident,
+                    response,
+                    activeWorkerId,
+                    activeWorkerName,
+                    shiftBreachCount,
+                    cancellationToken);
             }
 
             return Ok(response.EventType);
+        }
+
+        private async Task UpsertDeviceStateAsync(
+            string deviceId,
+            Action<DeviceState> update,
+            CancellationToken cancellationToken)
+        {
+            var deviceState = await db.DeviceStates.SingleOrDefaultAsync(
+                state => state.DeviceId == deviceId,
+                cancellationToken);
+            if (deviceState is null)
+            {
+                deviceState = new DeviceState { DeviceId = deviceId };
+                db.DeviceStates.Add(deviceState);
+            }
+
+            update(deviceState);
         }
 
         private static Incident CreateIncident(
@@ -236,7 +293,7 @@ namespace ByggepladsSafety.Api.Controllers
                 Id = Guid.NewGuid(),
                 WorkerId = workerId,
                 DeviceId = response.DeviceId,
-                BleUuid = response.BleUuid,
+                BleUuid = string.IsNullOrWhiteSpace(response.BleUuid) ? null : response.BleUuid,
                 EventType = eventType,
                 RssiValue = response.Rssi,
                 Temperature = response.Temperature,
@@ -249,8 +306,14 @@ namespace ByggepladsSafety.Api.Controllers
         private async Task BroadcastAlarmAsync(
             Incident incident,
             ArduinoResponse response,
+            Guid? targetWorkerId,
+            string? workerName,
+            int? shiftBreachCount,
             CancellationToken cancellationToken)
         {
+            var helmetName = string.IsNullOrWhiteSpace(incident.BleUuid)
+                ? null
+                : HelmetCatalog.GetDisplayName(incident.BleUuid);
             var notification = new AlarmNotification(
                 incident.Id,
                 incident.EventType,
@@ -259,13 +322,27 @@ namespace ByggepladsSafety.Api.Controllers
                 response.Rssi,
                 response.Temperature,
                 response.Humidity,
-                incident.CreatedAt);
+                incident.CreatedAt,
+                workerName,
+                helmetName,
+                shiftBreachCount);
 
             await hubContext.Clients.Group(SafetyHub.SafetyGroup).SendAsync(
                 "TriggerAlarm",
                 notification,
                 cancellationToken);
-            await webPushNotificationService.SendAlarmAsync(notification, cancellationToken);
+
+            if (targetWorkerId is not null)
+            {
+                await webPushNotificationService.SendAlarmToWorkerAsync(
+                    targetWorkerId.Value,
+                    notification,
+                    cancellationToken);
+            }
+            else
+            {
+                await webPushNotificationService.SendAlarmAsync(notification, cancellationToken);
+            }
         }
 
         private static bool IsAlarmEvent(string eventType)

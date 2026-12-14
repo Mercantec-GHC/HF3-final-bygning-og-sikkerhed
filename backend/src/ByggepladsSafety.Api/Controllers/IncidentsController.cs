@@ -1,6 +1,6 @@
 using ByggepladsSafety.Api.Data;
 using ByggepladsSafety.Api.Hubs;
-using ByggepladsSafety.Api.Models;
+using ByggepladsSafety.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
@@ -12,7 +12,7 @@ namespace ByggepladsSafety.Api.Controllers;
 [Route("api/incidents")]
 public sealed class IncidentsController : ControllerBase
 {
-    private static readonly string[] AllowedAckSources = ["PHONE_PWA", "DASHBOARD", "ARDUINO_BUTTON"];
+    private static readonly string[] AllowedAckSources = ["PHONE_PWA", "DASHBOARD", "ARDUINO_BUTTON", "AUTO_CLEAR"];
     private readonly AppDbContext db;
     private readonly IHubContext<SafetyHub> hubContext;
 
@@ -33,20 +33,38 @@ public sealed class IncidentsController : ControllerBase
             query = query.Where(incident => incident.Status != "ACKNOWLEDGED");
         }
 
-        var incidents = await query
+        var rows = await query
             .OrderByDescending(incident => incident.CreatedAt)
             .Take(100)
-            .Select(incident => new IncidentListItem(
+            .Select(incident => new
+            {
                 incident.Id,
                 incident.EventType,
                 incident.DeviceId,
                 incident.BleUuid,
+                WorkerName = incident.Worker != null ? incident.Worker.FullName : null,
                 incident.Status,
                 incident.CreatedAt,
                 incident.AcknowledgedAt,
                 incident.ReactionTimeSeconds,
-                incident.AckSource))
+                incident.AckSource
+            })
             .ToListAsync(cancellationToken);
+
+        var incidents = rows
+            .Select(item => new IncidentListItem(
+                item.Id,
+                item.EventType,
+                item.DeviceId,
+                item.BleUuid,
+                HelmetCatalog.GetDisplayName(item.BleUuid),
+                item.WorkerName,
+                item.Status,
+                item.CreatedAt,
+                item.AcknowledgedAt,
+                item.ReactionTimeSeconds,
+                item.AckSource))
+            .ToList();
 
         return Ok(incidents);
     }
@@ -66,21 +84,39 @@ public sealed class IncidentsController : ControllerBase
             "EMERGENCY"
         };
 
-        var incidents = await db.Incidents.AsNoTracking()
+        var rows = await db.Incidents.AsNoTracking()
             .Where(incident => securityEventTypes.Contains(incident.EventType))
             .OrderByDescending(incident => incident.CreatedAt)
             .Take(100)
-            .Select(incident => new IncidentListItem(
+            .Select(incident => new
+            {
                 incident.Id,
                 incident.EventType,
                 incident.DeviceId,
                 incident.BleUuid,
+                WorkerName = incident.Worker != null ? incident.Worker.FullName : null,
                 incident.Status,
                 incident.CreatedAt,
                 incident.AcknowledgedAt,
                 incident.ReactionTimeSeconds,
-                incident.AckSource))
+                incident.AckSource
+            })
             .ToListAsync(cancellationToken);
+
+        var incidents = rows
+            .Select(item => new IncidentListItem(
+                item.Id,
+                item.EventType,
+                item.DeviceId,
+                item.BleUuid,
+                HelmetCatalog.GetDisplayName(item.BleUuid),
+                item.WorkerName,
+                item.Status,
+                item.CreatedAt,
+                item.AcknowledgedAt,
+                item.ReactionTimeSeconds,
+                item.AckSource))
+            .ToList();
 
         return Ok(incidents);
     }
@@ -129,7 +165,7 @@ public sealed class IncidentsController : ControllerBase
 
             await hubContext.Clients.Group(SafetyHub.SafetyGroup).SendAsync(
                 "ClearAlarm",
-                new AlarmClearedNotification(incident.Id, ackSource, acknowledgedAt),
+                new AlarmClearedNotification(incident.Id, ackSource, acknowledgedAt, incident.BleUuid),
                 cancellationToken);
         }
 
@@ -156,6 +192,8 @@ public sealed record IncidentListItem(
     string EventType,
     string DeviceId,
     string? BleUuid,
+    string HelmetName,
+    string? WorkerName,
     string Status,
     DateTimeOffset CreatedAt,
     DateTimeOffset? AcknowledgedAt,
