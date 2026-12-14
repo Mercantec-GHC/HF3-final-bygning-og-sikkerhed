@@ -44,7 +44,23 @@ unsigned long lastBlinkTime = 0;
 unsigned long lastWifiAttemptTime = 0;
 unsigned long lastAckTime = 0;
 unsigned long lastTamperSentTime = 0;
+unsigned long lastBlePollTime = 0;
 unsigned long backendRetryAfter = 0;
+unsigned long syncedEpoch = 0;
+unsigned long syncedMillis = 0;
+
+unsigned long currentUnixTime() {
+  if (syncedEpoch != 0 && (millis() - syncedMillis < 300000UL)) {
+    return syncedEpoch + ((millis() - syncedMillis) / 1000UL);
+  }
+  unsigned long t = WiFi.getTime();
+  if (t > 1700000000UL) {
+    syncedEpoch = t;
+    syncedMillis = millis();
+    return t;
+  }
+  return syncedEpoch != 0 ? (syncedEpoch + ((millis() - syncedMillis) / 1000UL)) : 0;
+}
 bool inAckCooldown = false;
 bool alarmBlinkOn = false;
 bool wdtEnabled = false;
@@ -216,8 +232,8 @@ void drawRadarStatusScreen() {
   }
 
   carrier.display.setTextColor(ST77XX_WHITE);
-  carrier.display.setCursor(26, 175);
-  carrier.display.print("T0:ACK   T1:PAUSE   T2:TEST");
+  carrier.display.setCursor(44, 175);
+  carrier.display.print("T0:ACK     T1:PAUSE");
 }
 
 void setAlarmHardware(bool alarmOn) {
@@ -285,10 +301,10 @@ bool sendTelemetryEvent(const char* eventType, const char* bleUuid, int rssi) {
   size_t bodyLen = serializeJson(doc, jsonBody, sizeof(jsonBody));
 
   if (wdtEnabled) {
-    Watchdog.disable();
+    Watchdog.reset();
   }
 
-  unsigned long timestamp = WiFi.getTime();
+  unsigned long timestamp = currentUnixTime();
   if (timestamp == 0) {
     Serial.println("Note: NTP clock not synced yet (timestamp = 0).");
   }
@@ -302,7 +318,7 @@ bool sendTelemetryEvent(const char* eventType, const char* bleUuid, int rssi) {
     backendRetryAfter = millis() + BACKEND_OFFLINE_BACKOFF_MS;
     Serial.println("ERROR: Could not connect to C# backend (pausing HTTP retries for 30s)!");
     if (wdtEnabled) {
-      Watchdog.enable(WATCHDOG_TIMEOUT_MS);
+      Watchdog.reset();
     }
     return false;
   }
@@ -344,7 +360,7 @@ bool sendTelemetryEvent(const char* eventType, const char* bleUuid, int rssi) {
 
   client.stop();
   if (wdtEnabled) {
-    Watchdog.enable(WATCHDOG_TIMEOUT_MS);
+    Watchdog.reset();
   }
   return true;
 }
@@ -360,7 +376,7 @@ bool checkRemoteAlarmClear() {
   }
 
   if (wdtEnabled) {
-    Watchdog.disable();
+    Watchdog.reset();
   }
 
   Client& client = activeHttpClient();
@@ -369,7 +385,7 @@ bool checkRemoteAlarmClear() {
   if (!connected) {
     backendRetryAfter = millis() + BACKEND_OFFLINE_BACKOFF_MS;
     if (wdtEnabled) {
-      Watchdog.enable(WATCHDOG_TIMEOUT_MS);
+      Watchdog.reset();
     }
     return false;
   }
@@ -377,7 +393,7 @@ bool checkRemoteAlarmClear() {
 
   char hostHeader[96];
   char timestampHeader[40];
-  unsigned long timestamp = WiFi.getTime();
+  unsigned long timestamp = currentUnixTime();
   char signatureHex[65];
   SafetyCrypto::signTelemetryRequest(SHARED_SECRET_KEY, DEVICE_ID_RADAR, timestamp, "", signatureHex);
 
@@ -403,7 +419,7 @@ bool checkRemoteAlarmClear() {
   if (!client.find("\r\n\r\n")) {
     client.stop();
     if (wdtEnabled) {
-      Watchdog.enable(WATCHDOG_TIMEOUT_MS);
+      Watchdog.reset();
     }
     return false;
   }
@@ -412,7 +428,7 @@ bool checkRemoteAlarmClear() {
   DeserializationError err = deserializeJson(doc, client);
   client.stop();
   if (wdtEnabled) {
-    Watchdog.enable(WATCHDOG_TIMEOUT_MS);
+    Watchdog.reset();
   }
 
   if (err) {
@@ -475,19 +491,32 @@ void checkTamperIfDue(unsigned long now) {
   }
 }
 
-void connectWiFiOnce() {
-  if (WiFi.status() == WL_NO_MODULE) {
-    Serial.println("WARNING: Wi-Fi module not found!");
-    return;
-  }
-
+void connectWiFiOnce(bool restartBle) {
   Serial.print("Connecting to Wi-Fi: ");
   Serial.println(WIFI_SSID);
 
   if (wdtEnabled) {
     Watchdog.disable();
   }
+  if (restartBle) {
+    BLE.stopScan();
+    BLE.end();
+  }
+
+  // If NINA-W102 dropped off SPI (WL_NO_MODULE), hardware-reset it via WiFi.end() before retrying
+  if (WiFi.status() == WL_NO_MODULE) {
+    Serial.println("NINA-W102 lost SPI sync (WL_NO_MODULE) -> resetting Wi-Fi module...");
+    WiFi.end();
+    delay(250);
+  }
+
   int status = WiFi.begin(WIFI_SSID, WIFI_PASS);
+
+  if (restartBle) {
+    if (BLE.begin()) {
+      BLE.scan(true);
+    }
+  }
   if (wdtEnabled) {
     Watchdog.enable(WATCHDOG_TIMEOUT_MS);
   }
@@ -496,7 +525,11 @@ void connectWiFiOnce() {
     Serial.print("Wi-Fi connected! IP: ");
     Serial.println(WiFi.localIP());
   } else {
-    Serial.println("Wi-Fi not ready yet (local Fail-Safe radar still active).");
+    Serial.print("Wi-Fi not ready yet (status=");
+    Serial.print(status);
+    Serial.print(", reason=");
+    Serial.print(WiFi.reasonCode());
+    Serial.println(") - local Fail-Safe radar still active.");
   }
 }
 
@@ -504,12 +537,26 @@ void setup() {
   Serial.begin(115200);
   while (!Serial && millis() < 3000) {}
 
-  CARRIER_CASE = false;
+  // Higher capacitive touch threshold (CARRIER_CASE = true) prevents phantom triggers from Wi-Fi RF on a bare desk
+  CARRIER_CASE = true;
   carrier.begin();
+  // Moderate LED brightness prevents 3.3V brownout spikes on NINA-W102 when siren + Wi-Fi run together
+  carrier.leds.setBrightness(80);
   setAlarmHardware(false);
 
   Serial.print("Starting device: ");
-  Serial.println(DEVICE_ID_RADAR);
+  Serial.print(DEVICE_ID_RADAR);
+  Serial.print(" (resetCause=0x");
+  Serial.print(Watchdog.resetCause(), HEX);
+  Serial.println(")");
+
+  // Wi-Fi must be initialized before BLE on NINA-W102, and boot splash must finish
+  // before BLE.scan(true) so HCI advertisements do not pile up for 2.5s before loop().
+  connectWiFiOnce(false);
+  lastWifiAttemptTime = millis();
+
+  showBootSplash();
+  drawRadarStatusScreen();
 
   if (!BLE.begin()) {
     Serial.println("ERROR: Could not start BLE!");
@@ -518,11 +565,6 @@ void setup() {
 
   BLE.scan(true);
   Serial.println("BLE scanner started. Listening for Hjelm 1, Hjelm 2, Hjelm 3...");
-
-  connectWiFiOnce();
-  lastWifiAttemptTime = millis();
-  showBootSplash();
-  drawRadarStatusScreen();
 
   int actualWdtMs = Watchdog.enable(WATCHDOG_TIMEOUT_MS);
   wdtEnabled = true;
@@ -534,7 +576,7 @@ void loop() {
   Watchdog.reset();
   unsigned long now = millis();
 
-  // 1. Touch buttons: Touch0 = ACK, Touch1 = PAUSE/ACTIVE, Touch2 = MANUAL TEST
+  // 1. Touch buttons: Touch0 = ACK, Touch1 = PAUSE/ACTIVE (Touch2 manual test disabled to prevent RF phantom sirens)
   carrier.Buttons.update();
   if (currentState == ALARM_ACTIVE && carrier.Buttons.onTouchDown(TOUCH0)) {
     bool wasManualTest = isManualTestAlarm;
@@ -562,27 +604,18 @@ void loop() {
     Serial.print("Zone state toggled via Touch1 -> ");
     Serial.println(currentZoneName());
     sendTelemetryEvent(EVENT_HEARTBEAT, nullptr, 0);
-  } else if (currentState != ALARM_ACTIVE && !zonePaused && carrier.Buttons.onTouchDown(TOUCH2)) {
-    currentState = ALARM_ACTIVE;
-    isManualTestAlarm = true;
-    isBeaconAlarm = false;
-    releaseStartTime = 0;
-    alarmBlinkOn = true;
-    lastBlinkTime = now;
-    lastStatePollTime = now;
-    setAlarmHardware(true);
-    drawRadarStatusScreen();
-    Serial.println("MANUAL ALARM TEST started via Touch2!");
   }
 
   // 2. Heartbeat & physical tamper monitoring
   sendHeartbeatIfDue(now);
   checkTamperIfDue(now);
 
-  // 3. Only retry Wi-Fi when IDLE so BLE detection and siren never freeze
-  if (currentState == IDLE && WiFi.status() != WL_CONNECTED && (now - lastWifiAttemptTime >= WIFI_RETRY_INTERVAL_MS)) {
+  // 3. Check Wi-Fi at most once every 10s so NINA-W102 SPI is never hammered by WiFi.status()
+  if (currentState == IDLE && (now - lastWifiAttemptTime >= WIFI_RETRY_INTERVAL_MS)) {
     lastWifiAttemptTime = now;
-    connectWiFiOnce();
+    if (WiFi.status() != WL_CONNECTED) {
+      connectWiFiOnce(true);
+    }
   }
 
   // 4. Active alarm: blink LEDs/buzzer, auto-stop when worker steps away, or clear via phone/dashboard ACK
@@ -590,18 +623,23 @@ void loop() {
     updateAlarmBlink(now);
 
     if (isBeaconAlarm) {
-      BLEDevice peripheral = BLE.available();
-      const char* matchedUuid = peripheral ? matchHelmetUuid(peripheral) : nullptr;
-      if (matchedUuid != nullptr && equalsIgnoreCase(matchedUuid, activeBeaconUuid)) {
-        lastTagSeenTime = now;
-        int rawRssi = peripheral.rssi();
-        lastAvgRssi = updateRssiAverage(rawRssi);
-        Serial.print("Alarm RSSI [");
-        Serial.print(helmetLabelForUuid(activeBeaconUuid));
-        Serial.print("]: ");
-        Serial.print(rawRssi);
-        Serial.print(" | Avg(5): ");
-        Serial.println(lastAvgRssi);
+      if (now - lastBlePollTime >= 50) {
+        lastBlePollTime = now;
+        Watchdog.reset();
+        BLEDevice peripheral = BLE.available();
+        Watchdog.reset();
+        const char* matchedUuid = peripheral ? matchHelmetUuid(peripheral) : nullptr;
+        if (matchedUuid != nullptr && equalsIgnoreCase(matchedUuid, activeBeaconUuid)) {
+          lastTagSeenTime = now;
+          int rawRssi = peripheral.rssi();
+          lastAvgRssi = updateRssiAverage(rawRssi);
+          Serial.print("Alarm RSSI [");
+          Serial.print(helmetLabelForUuid(activeBeaconUuid));
+          Serial.print("]: ");
+          Serial.print(rawRssi);
+          Serial.print(" | Avg(5): ");
+          Serial.println(lastAvgRssi);
+        }
       }
 
       bool beaconGone = (now - lastTagSeenTime > ALARM_RELEASE_MS);
@@ -663,8 +701,15 @@ void loop() {
     inAckCooldown = false;
   }
 
-  // 6. Read incoming BLE packets for Hjelm 1, Hjelm 2, or Hjelm 3
+  // 6. Read incoming BLE packets at 20 Hz (every 50ms) to minimize NINA-W102 SPI contention
+  if (now - lastBlePollTime < 50) {
+    return;
+  }
+  lastBlePollTime = now;
+
+  Watchdog.reset();
   BLEDevice peripheral = BLE.available();
+  Watchdog.reset();
   const char* matchedUuid = peripheral ? matchHelmetUuid(peripheral) : nullptr;
   if (matchedUuid != nullptr) {
     if (currentState == IDLE || equalsIgnoreCase(matchedUuid, activeBeaconUuid)) {
@@ -714,6 +759,10 @@ void loop() {
       drawRadarStatusScreen();
       Serial.println("ALARM_ACTIVE! Local siren + red LEDs triggered!");
       sendTelemetryEvent(EVENT_CRANE_RADAR, activeBeaconUuid, lastAvgRssi);
+      // Reset release timers after screen draw + HTTP POST so AUTO_CLEAR does not fire immediately
+      lastTagSeenTime = millis();
+      releaseStartTime = 0;
+      lastStatePollTime = millis();
     }
   }
 }

@@ -26,23 +26,23 @@ const char* ZONE_ACTIVE = "ACTIVE";
 const char* ZONE_PAUSED = "PAUSED";
 
 // Timers in milliseconds (1000 ms = 1 second) - used with millis() instead of delay()
-const unsigned long HEARTBEAT_INTERVAL_MS = 5000;        // Tell backend we are alive every 5s
+const unsigned long HEARTBEAT_INTERVAL_MS = 8000;        // Tell backend we are alive every 8s (backend offline timeout is 15s)
 const unsigned long CLIMATE_INTERVAL_MS = 30000;         // Send temp & humidity every 30s
 const unsigned long STATE_POLL_INTERVAL_MS = 1500;       // Check if worker ACKed on phone every 1.5s
 const unsigned long RSSI_DEBOUNCE_MS = 1500;             // Worker must stay close for 1.5s before alarm
-const unsigned long BEACON_LOST_TIMEOUT_MS = 1200;       // Cancel debounce if signal disappears
-const unsigned long ALARM_RELEASE_MS = 3000;             // Stop alarm 3s after worker walks away
+const unsigned long BEACON_LOST_TIMEOUT_MS = 3000;       // Cancel debounce if signal disappears > 3s (fits MacBook/phone adv gaps)
+const unsigned long ALARM_RELEASE_MS = 4000;             // Stop alarm 4s after worker walks away (safe for BLE+HTTP gaps)
 const unsigned long ALARM_BLINK_INTERVAL_MS = 250;       // Fast red blink + beep speed during alarm
 const unsigned long ACK_COOLDOWN_MS = 5000;              // 5s grace period after manual ACK
 const unsigned long TAMPER_COOLDOWN_MS = 5000;           // Avoid spamming tamper events on one bump
 const unsigned long WIFI_RETRY_INTERVAL_MS = 10000;      // Retry Wi-Fi every 10s when offline
 const unsigned long BACKEND_OFFLINE_BACKOFF_MS = 30000;  // Pause HTTP retries 30s if backend is offline
 const unsigned long BOOT_SPLASH_DURATION_MS = 2500;      // Show diagnostic splash for 2.5s at power-up
-const int WATCHDOG_TIMEOUT_MS = 2000;                    // Auto-reboot board if loop freezes > 2s
+const int WATCHDOG_TIMEOUT_MS = 16000;                   // Max SAMD21 hardware WDT period (16s) for Wi-Fi+BLE stability
 
 // BLE RSSI filter & physical sensor thresholds
-const int RSSI_WINDOW_SIZE = 5;              // Average the last 5 BLE readings to smooth out noise
-const int RSSI_ALARM_THRESHOLD = -60;        // ~1.5-2m danger zone trigger threshold
-const int RSSI_RELEASE_THRESHOLD = -68;      // Hysteresis threshold when worker steps back
+const int RSSI_WINDOW_SIZE = 3;              // Average the last 3 BLE readings (fast response without noise)
+const int RSSI_ALARM_THRESHOLD = -62;        // Close proximity trigger (-43..-59 dBm near; -72 dBm resting far away stays safe)
+const int RSSI_RELEASE_THRESHOLD = -70;      // Hysteresis threshold when worker steps back (8 dBm margin)
 const float HIGH_TEMP_THRESHOLD_C = 30.0f;   // Show red warning border on Gate #1 above 30 C
 const float TAMPER_DELTA_G_THRESHOLD = 0.6f; // Resting gravity is 1.0g; >0.6g jump = board hit/moved

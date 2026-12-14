@@ -303,7 +303,13 @@ void updateTotpPinIfDue(unsigned long now) {
     return;
   }
 
+  if (wdtEnabled) {
+    Watchdog.disable();
+  }
   unsigned long unixEpoch = WiFi.getTime();
+  if (wdtEnabled) {
+    Watchdog.enable(WATCHDOG_TIMEOUT_MS);
+  }
   if (unixEpoch == 0) {
     return; // Wait until Wi-Fi module finishes syncing NTP time
   }
@@ -387,9 +393,11 @@ void loop() {
   Watchdog.reset();
   unsigned long now = millis();
 
-  if (WiFi.status() != WL_CONNECTED && (now - lastWifiAttemptTime >= WIFI_RETRY_INTERVAL_MS)) {
+  if (now - lastWifiAttemptTime >= WIFI_RETRY_INTERVAL_MS) {
     lastWifiAttemptTime = now;
-    connectWiFiOnce();
+    if (WiFi.status() != WL_CONNECTED) {
+      connectWiFiOnce();
+    }
   }
 
   updateTotpPinIfDue(now);
